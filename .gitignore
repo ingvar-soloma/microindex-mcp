@@ -27,3 +27,6 @@ benchmarks/reports/
 .DS_Store
 Thumbs.db
 .agent/
+
+# Local private notes & internal roadmaps
+*.local.md

@@ -4,6 +4,8 @@
 
 Stop letting coding agents burn 10,000+ tokens grepping and reading entire files just to find one method. **MicroIndex** parses your codebase with **Tree-sitter ASTs**, embeds compact structural chunks locally into **LanceDB**, and pairs a **2-tool FastMCP server** (`search_code`, `get_code_chunk`) with **Agentic Governance rules**.
 
+> **Deep-Dive & Benchmarks:** Read the full architectural breakdown, Mermaid diagrams, and `pytest` quality gates on my blog: [Why I Banned AI Agents from Using Grep: AST Indexing, Governance Rules, and 90%+ Token Savings](https://ingvarsoloma.dev/writing/ast-indexing-microindex).
+
 ![MicroIndex Benchmark Card](docs/assets/benchmark-card.svg)
 
 ```mermaid
@@ -254,17 +256,12 @@ Adding Go, Rust, Java, C#, Ruby, or Kotlin takes ~15 lines of Python:
 
 ---
 
-## Version Roadmap (Git Tags)
+## Roadmap
 
-Evolution path across releases (`v1.0-lite` → `v2.0-hybrid` → `v3.0-contextual` → `v4.0-ast-edit`):
-
-| Tag / Milestone | Status | Architecture & Capabilities |
-| --- | --- | --- |
-| **`v1.0-lite`** | Released | AST chunking (Tree-sitter, `<= 1500` chars) + local CPU embeddings (LanceDB) + `AGENT_RULES.md` + `pytest` quality gates |
-| **`v2.0-hybrid`** | Planned | Deterministic AST passport (`Scope`, `Calls`, `Imports`) + Hybrid Search in LanceDB (`Dense + BM25 FTS + RRF`) |
-| **`v3.0-contextual`** | Planned | Two-Stage Retrieval with a lightweight local System-1 Cross-Encoder reranker (narrowing top-20 to top 2–3 chunks) + optional `--enrich` summaries |
-| **`v4.0-ast-edit`** | Planned | Surgical MCP AST editing (`replace_ast_node`, `insert_ast_node`) by Tree-sitter symbol/span with syntax verification and instant incremental re-indexing |
-| **Community / Language Support** | Ongoing | Expanding `src/languages/` (Go, Rust, Java, C#, Kotlin) and running benchmarks on large OSS repositories (`benchmarks/fetch_oss_target.sh`) |
+- **`v1.0-lite` (Current):** Local Tree-sitter AST chunking + LanceDB dense vector search + `AGENT_RULES.md`.
+- **`v2.0-hybrid` (Next):** Deterministic `Scope:` AST headers + LanceDB Hybrid BM25/Dense search + safe config/env indexing with secret redaction.
+- **`v3.0-contextual`:** Two-stage retrieval with optional local cross-encoder reranking + SWE-bench-style `pass@1` evaluation suite.
+- **Community:** Expanding `src/languages/` (Go, Rust, Java, C#, Kotlin) and OSS benchmarks via `benchmarks/fetch_oss_target.sh`.
 
 ---
 

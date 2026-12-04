@@ -9,6 +9,7 @@ CUDA ?= 0
 OUT ?=
 COUNT ?= 6
 GEN_PROVIDER ?= offline-template
+GEN_MODEL ?=
 
 .PHONY: setup index bench gen-queries bench-repo test clean
 
@@ -46,7 +47,7 @@ gen-queries:
 		--count $(COUNT) \
 		$(if $(OUT),--out $(OUT),) \
 		--provider $(GEN_PROVIDER) \
-		$(if $(MODEL),--model $(MODEL),)
+		$(if $(GEN_MODEL),--model $(GEN_MODEL),)
 
 bench-repo: gen-queries
 	$(PYTHON) -u benchmarks/run_benchmark.py --project $(TARGET) \

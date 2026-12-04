@@ -224,7 +224,7 @@ def _call_llm_for_query(
         api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY", "")
         if not api_key:
             raise ValueError("GEMINI_API_KEY is required for --provider gemini.")
-        chosen_model = model or "gemini-2.0-flash"
+        chosen_model = model or "gemini-3.8-flash"
         url = (
             f"https://generativelanguage.googleapis.com/v1beta/models/{chosen_model}"
             f":generateContent?key={api_key}"

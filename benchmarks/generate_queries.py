@@ -256,8 +256,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--count", type=int, default=6, help="Number of random commits to sample.")
     parser.add_argument(
         "--out",
-        default="benchmarks/queries_custom.json",
-        help="Output JSON path (compatible with benchmarks/run_benchmark.py).",
+        default=None,
+        help="Output JSON path (default: benchmarks/queries_<repo_name>.json).",
     )
     parser.add_argument(
         "--provider",
@@ -304,7 +304,11 @@ def main(argv: list[str] | None = None) -> int:
                 }
             )
 
-    out_path = Path(args.out)
+    if args.out:
+        out_path = Path(args.out)
+    else:
+        repo_slug = re.sub(r"[^A-Za-z0-9_.-]+", "_", project_dir.name)
+        out_path = Path("benchmarks") / f"queries_{repo_slug}.json"
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(generated, indent=2), encoding="utf-8")
     print(f"Generated {len(generated)} benchmark queries -> {out_path}")

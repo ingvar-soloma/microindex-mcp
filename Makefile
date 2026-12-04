@@ -6,7 +6,7 @@ PROVIDER ?= local
 MODEL ?=
 DATA_DIR ?=
 CUDA ?= 0
-OUT ?= benchmarks/queries_custom.json
+OUT ?=
 COUNT ?= 6
 GEN_PROVIDER ?= offline-template
 
@@ -44,7 +44,7 @@ bench:
 gen-queries:
 	$(PYTHON) -u benchmarks/generate_queries.py --project $(TARGET) \
 		--count $(COUNT) \
-		--out $(OUT) \
+		$(if $(OUT),--out $(OUT),) \
 		--provider $(GEN_PROVIDER) \
 		$(if $(MODEL),--model $(MODEL),)
 

@@ -19,7 +19,8 @@ build/
 
 # Cloned OSS benchmark targets, generated custom queries, and saved reports
 benchmarks/oss_targets/
-benchmarks/queries_custom.json
+benchmarks/queries_*.json
+!benchmarks/queries_polyglot.json
 benchmarks/reports/
 
 # OS / IDE noise

@@ -159,8 +159,9 @@ Want to measure Hit@5 and token savings on your own codebase in 60 seconds? `ben
 
 ```bash
 # 100% local deterministic mode (default — zero code leaves your machine)
+# Saves to benchmarks/queries_<project-name>.json automatically
 make gen-queries TARGET=/path/to/your-project COUNT=6
-make bench TARGET=/path/to/your-project QUERIES=benchmarks/queries_custom.json
+make bench TARGET=/path/to/your-project QUERIES=benchmarks/queries_your-project.json
 
 # Or synthesize natural-language queries with a local Ollama model:
 make gen-queries TARGET=/path/to/your-project GEN_PROVIDER=ollama MODEL=llama3.1:8b

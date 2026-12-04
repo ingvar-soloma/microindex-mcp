@@ -1,0 +1,109 @@
+[
+  {
+    "id": "q1_semantic_webhook",
+    "category": "semantic",
+    "query": "How are incoming payment webhook HMAC signatures validated against replay attacks?",
+    "expected_files": [
+      "backend/app/Services/OrderBillingService.php"
+    ],
+    "expected_terms": [
+      "verifyBillingWebhookSignature",
+      "hash_hmac",
+      "MAX_WEBHOOK_TOLERANCE_SECONDS"
+    ],
+    "grep_keywords": [
+      "webhook",
+      "signature",
+      "hmac"
+    ]
+  },
+  {
+    "id": "q2_semantic_budget",
+    "category": "semantic",
+    "query": "How does the retrieval pipeline prune ranked code chunks to stay within a token budget?",
+    "expected_files": [
+      "ai_worker/pipeline/reranker.py"
+    ],
+    "expected_terms": [
+      "trim_chunks_to_token_budget",
+      "max_token_budget",
+      "rerank_candidates"
+    ],
+    "grep_keywords": [
+      "token",
+      "budget",
+      "rerank"
+    ]
+  },
+  {
+    "id": "q3_symbol_capture",
+    "category": "symbol",
+    "query": "captureAuthorizedPayment idempotency_key transaction",
+    "expected_files": [
+      "backend/app/Services/OrderBillingService.php"
+    ],
+    "expected_terms": [
+      "captureAuthorizedPayment",
+      "idempotency_key"
+    ],
+    "grep_keywords": [
+      "captureAuthorizedPayment",
+      "idempotency_key"
+    ]
+  },
+  {
+    "id": "q4_symbol_anomaly",
+    "category": "symbol",
+    "query": "evaluateLatencyAnomaly p95LatencyMs budgetMs",
+    "expected_files": [
+      "frontend/src/components/TelemetryWidget.vue"
+    ],
+    "expected_terms": [
+      "evaluateLatencyAnomaly",
+      "p95Ms"
+    ],
+    "grep_keywords": [
+      "evaluateLatencyAnomaly",
+      "p95LatencyMs"
+    ]
+  },
+  {
+    "id": "q5_cross_stack_embeddings",
+    "category": "cross_stack",
+    "query": "SHA-256 chunk fingerprint deduplication and batch dispatch to Python AI worker reranker",
+    "expected_files": [
+      "backend/app/Jobs/SyncVectorEmbeddingsJob.php",
+      "ai_worker/pipeline/reranker.py"
+    ],
+    "expected_terms": [
+      "computeChunkFingerprint",
+      "dispatchBatchToAiWorker",
+      "HybridReranker"
+    ],
+    "grep_keywords": [
+      "fingerprint",
+      "batch",
+      "reranker",
+      "chunk"
+    ]
+  },
+  {
+    "id": "q6_cross_stack_telemetry",
+    "category": "cross_stack",
+    "query": "Calculate token savings percentage and stream SSE latency metrics in frontend widget",
+    "expected_files": [
+      "frontend/src/components/TelemetryWidget.vue"
+    ],
+    "expected_terms": [
+      "computeTokenSavingsPercent",
+      "connectTelemetryStream",
+      "EventSource"
+    ],
+    "grep_keywords": [
+      "token",
+      "latency",
+      "EventSource",
+      "stream"
+    ]
+  }
+]

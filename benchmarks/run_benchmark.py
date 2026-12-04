@@ -1,0 +1,362 @@
+"""Benchmark MicroIndex (AST + Vector) vs Baseline (Grep + Full-File Read) using tiktoken."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import re
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+import lancedb
+import tiktoken
+
+# Ensure repository root is importable when executed as `python benchmarks/run_benchmark.py`.
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from src.embeddings import create_embedding_provider
+from src.indexer import (
+    TABLE_NAME,
+    discover_source_files,
+    resolve_db_dir,
+    resolve_project_dir,
+    search_index,
+    update_index,
+)
+
+_STOPWORDS = {
+    "the",
+    "and",
+    "for",
+    "with",
+    "how",
+    "does",
+    "are",
+    "from",
+    "into",
+    "within",
+    "stay",
+    "when",
+    "that",
+    "this",
+    "what",
+    "where",
+    "which",
+    "code",
+    "file",
+    "files",
+}
+
+
+def _percentile(sorted_values: list[float], pct: float) -> float:
+    if not sorted_values:
+        return 0.0
+    idx = min(len(sorted_values) - 1, math.floor(pct * (len(sorted_values) - 1)))
+    return sorted_values[idx]
+
+
+def _extract_grep_keywords(query_item: dict[str, Any]) -> list[str]:
+    explicit = query_item.get("grep_keywords")
+    if isinstance(explicit, list) and explicit:
+        return [str(k).lower() for k in explicit if str(k).strip()]
+    tokens = re.findall(r"[A-Za-z_][A-Za-z0-9_]{2,}", str(query_item.get("query", "")))
+    return [tok.lower() for tok in tokens if tok.lower() not in _STOPWORDS][:5]
+
+
+def _baseline_grep_read(
+    project_dir: Path,
+    source_files: list[Path],
+    keywords: list[str],
+    encoding: tiktoken.Encoding,
+) -> tuple[int, int]:
+    """Simulate a baseline coding agent: grep keywords, then read matching files in full."""
+    matched_tokens = 0
+    matched_files = 0
+    total_repo_tokens = 0
+
+    for path in source_files:
+        text = path.read_text(encoding="utf-8", errors="replace")
+        rel_text = f"{path.relative_to(project_dir).as_posix()}\n{text}".lower()
+        tok_count = len(encoding.encode(text))
+        total_repo_tokens += tok_count
+        if keywords and any(kw in rel_text for kw in keywords):
+            matched_tokens += tok_count
+            matched_files += 1
+
+    # If grep finds nothing (pure semantic mismatch), agent falls back to scanning files.
+    if matched_files == 0:
+        return total_repo_tokens, len(source_files)
+    return matched_tokens, matched_files
+
+
+def _is_chunk_relevant(hit: dict[str, Any], expected_files: set[str], expected_terms: list[str]) -> bool:
+    if hit["file_path"] not in expected_files:
+        return False
+    if not expected_terms:
+        return True
+    haystack = hit["content"].lower()
+    return any(term.lower() in haystack for term in expected_terms)
+
+
+def run_benchmark(
+    project_dir: str | Path = "examples/polyglot-mini",
+    queries_path: str | Path = "benchmarks/queries_polyglot.json",
+    *,
+    top_k: int = 5,
+    provider: str | None = None,
+    model: str | None = None,
+    db_dir: str | Path | None = None,
+) -> dict[str, Any]:
+    """Index project, run queries, and compute retrieval + token savings metrics."""
+    resolved_project = resolve_project_dir(project_dir)
+    resolved_db = resolve_db_dir(resolved_project, db_dir)
+    queries_file = Path(queries_path)
+    if not queries_file.is_absolute():
+        queries_file = _REPO_ROOT / queries_file
+    queries: list[dict[str, Any]] = json.loads(queries_file.read_text(encoding="utf-8"))
+
+    embedder = create_embedding_provider(provider=provider, model=model)
+    index_stats = update_index(
+        resolved_project,
+        db_dir=resolved_db,
+        embedder=embedder,
+    )
+
+    db = lancedb.connect(str(resolved_db))
+    table = db.open_table(TABLE_NAME)
+    encoding = tiktoken.get_encoding("o200k_base")
+    source_files = discover_source_files(resolved_project)
+
+    # Warm up embedding model & LanceDB mmap cache before timing queries.
+    _ = search_index(
+        resolved_project,
+        query="warmup embedding model and vector index",
+        top_k=1,
+        db_dir=resolved_db,
+        embedder=embedder,
+        table=table,
+    )
+
+    per_query: list[dict[str, Any]] = []
+    latencies_ms: list[float] = []
+    hits = 0
+    mrr_sum = 0.0
+    precision_sum = 0.0
+    total_ast_tokens = 0
+    total_baseline_tokens = 0
+
+    for item in queries:
+        query_text = str(item["query"])
+        expected_files = {str(f).replace("\\", "/") for f in item.get("expected_files", [])}
+        expected_terms = [str(t) for t in item.get("expected_terms", [])]
+
+        t0 = time.perf_counter()
+        results = search_index(
+            resolved_project,
+            query=query_text,
+            top_k=top_k,
+            db_dir=resolved_db,
+            embedder=embedder,
+            table=table,
+        )
+        latency_ms = (time.perf_counter() - t0) * 1000.0
+        latencies_ms.append(latency_ms)
+
+        first_rank = None
+        relevant_chunks = 0
+        ast_payload_parts: list[str] = []
+
+        for rank, hit in enumerate(results, start=1):
+            if hit["file_path"] in expected_files and first_rank is None:
+                first_rank = rank
+            if _is_chunk_relevant(hit, expected_files, expected_terms):
+                relevant_chunks += 1
+            ast_payload_parts.append(
+                f"{hit['file_path']}:{hit['start_line']}-{hit['end_line']} ({hit['node_type']})\n{hit['content']}"
+            )
+
+        hit_at_k = first_rank is not None
+        rr = (1.0 / first_rank) if first_rank is not None else 0.0
+        chunk_precision = (relevant_chunks / len(results)) if results else 0.0
+
+        ast_tokens = len(encoding.encode("\n\n".join(ast_payload_parts)))
+        grep_keywords = _extract_grep_keywords(item)
+        baseline_tokens, baseline_files = _baseline_grep_read(
+            resolved_project, source_files, grep_keywords, encoding
+        )
+
+        savings_pct = (
+            ((baseline_tokens - ast_tokens) / baseline_tokens) * 100.0
+            if baseline_tokens > 0
+            else 0.0
+        )
+
+        hits += int(hit_at_k)
+        mrr_sum += rr
+        precision_sum += chunk_precision
+        total_ast_tokens += ast_tokens
+        total_baseline_tokens += baseline_tokens
+
+        per_query.append(
+            {
+                "id": item.get("id", f"q_{len(per_query) + 1}"),
+                "category": item.get("category", "general"),
+                "hit_at_k": hit_at_k,
+                "first_rank": first_rank,
+                "reciprocal_rank": round(rr, 4),
+                "chunk_precision": round(chunk_precision, 4),
+                "latency_ms": round(latency_ms, 2),
+                "ast_tokens": ast_tokens,
+                "baseline_tokens": baseline_tokens,
+                "baseline_files_read": baseline_files,
+                "token_savings_pct": round(savings_pct, 2),
+            }
+        )
+
+    n = max(1, len(queries))
+    sorted_lat = sorted(latencies_ms)
+    overall_savings = (
+        ((total_baseline_tokens - total_ast_tokens) / total_baseline_tokens) * 100.0
+        if total_baseline_tokens > 0
+        else 0.0
+    )
+
+    summary = {
+        "project_dir": str(resolved_project),
+        "provider": embedder.provider_name,
+        "model": embedder.model_name,
+        "top_k": top_k,
+        "num_queries": len(queries),
+        "total_files": index_stats.total_files,
+        "total_chunks": index_stats.total_chunks,
+        "hit_at_5": round(hits / n, 4),
+        "mrr": round(mrr_sum / n, 4),
+        "avg_chunk_precision": round(precision_sum / n, 4),
+        "latency_avg_ms": round(sum(latencies_ms) / n, 2),
+        "latency_p50_ms": round(_percentile(sorted_lat, 0.50), 2),
+        "latency_p95_ms": round(_percentile(sorted_lat, 0.95), 2),
+        "avg_ast_tokens_per_query": round(total_ast_tokens / n, 1),
+        "avg_baseline_tokens_per_query": round(total_baseline_tokens / n, 1),
+        "total_ast_tokens": total_ast_tokens,
+        "total_baseline_tokens": total_baseline_tokens,
+        "token_savings_pct": round(overall_savings, 2),
+    }
+
+    return {"summary": summary, "per_query": per_query}
+
+
+def _render_ascii_table(headers: list[str], rows: list[list[str]]) -> str:
+    widths = [len(h) for h in headers]
+    for row in rows:
+        for i, cell in enumerate(row):
+            widths[i] = max(widths[i], len(cell))
+
+    sep = "+-" + "-+-".join("-" * w for w in widths) + "-+"
+    header_line = "| " + " | ".join(h.ljust(widths[i]) for i, h in enumerate(headers)) + " |"
+    lines = [sep, header_line, sep]
+    for row in rows:
+        lines.append("| " + " | ".join(cell.ljust(widths[i]) for i, cell in enumerate(row)) + " |")
+    lines.append(sep)
+    return "\n".join(lines)
+
+
+def print_report(report: dict[str, Any]) -> None:
+    s = report["summary"]
+    print(f"\nMicroIndex Benchmark Report ({Path(s['project_dir']).name})")
+    print(
+        f"Provider: {s['provider']} ({s['model']}) | Files: {s['total_files']} | "
+        f"AST Chunks: {s['total_chunks']} | Queries: {s['num_queries']}\n"
+    )
+
+    summary_rows = [
+        ["Hit@5", f"{s['hit_at_5']:.2f} ({s['hit_at_5'] * 100:.1f}%)"],
+        ["MRR", f"{s['mrr']:.4f}"],
+        ["Avg Chunk Precision", f"{s['avg_chunk_precision']:.2f} ({s['avg_chunk_precision'] * 100:.1f}%)"],
+        [
+            "Latency (Avg / P50 / P95)",
+            f"{s['latency_avg_ms']:.1f} / {s['latency_p50_ms']:.1f} / {s['latency_p95_ms']:.1f} ms",
+        ],
+        ["Avg Tokens / Query (MicroIndex)", f"{s['avg_ast_tokens_per_query']:.1f} tok"],
+        ["Avg Tokens / Query (Baseline)", f"{s['avg_baseline_tokens_per_query']:.1f} tok"],
+        [
+            "Total Tokens (MicroIndex vs Baseline)",
+            f"{s['total_ast_tokens']} vs {s['total_baseline_tokens']} tok",
+        ],
+        ["Token Savings vs Baseline", f"{s['token_savings_pct']:.2f}%"],
+    ]
+    print(_render_ascii_table(["Metric", "Value"], summary_rows))
+
+    print("\nPer-Query Breakdown:\n")
+    query_rows = [
+        [
+            q["id"],
+            q["category"],
+            "PASS" if q["hit_at_k"] else "MISS",
+            f"{q['reciprocal_rank']:.2f}",
+            f"{q['chunk_precision']:.2f}",
+            f"{q['latency_ms']:.1f} ms",
+            str(q["ast_tokens"]),
+            str(q["baseline_tokens"]),
+            f"{q['token_savings_pct']:.1f}%",
+        ]
+        for q in report["per_query"]
+    ]
+    print(
+        _render_ascii_table(
+            [
+                "Query ID",
+                "Category",
+                "Hit@5",
+                "RR",
+                "Prec",
+                "Latency",
+                "AST Tok",
+                "Base Tok",
+                "Saved",
+            ],
+            query_rows,
+        )
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Benchmark MicroIndex AST+Vector retrieval vs Baseline grep+read."
+    )
+    parser.add_argument("--project", default="examples/polyglot-mini", help="Target project path.")
+    parser.add_argument(
+        "--queries",
+        default="benchmarks/queries_polyglot.json",
+        help="Path to JSON query suite.",
+    )
+    parser.add_argument("--top-k", type=int, default=5, help="Top-K chunks per query (default: 5).")
+    parser.add_argument("--provider", default=None, help="Embedding provider override.")
+    parser.add_argument("--model", default=None, help="Embedding model override.")
+    parser.add_argument("--db-dir", default=None, help="Optional LanceDB directory override.")
+    parser.add_argument("--json-out", default=None, help="Optional path to write JSON metrics.")
+
+    args = parser.parse_args(argv)
+    report = run_benchmark(
+        project_dir=args.project,
+        queries_path=args.queries,
+        top_k=args.top_k,
+        provider=args.provider,
+        model=args.model,
+        db_dir=args.db_dir,
+    )
+    print_report(report)
+
+    if args.json_out:
+        out_path = Path(args.json_out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

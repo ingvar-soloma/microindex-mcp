@@ -1,0 +1,48 @@
+VENV := .venv
+PYTHON := $(VENV)/bin/python
+TARGET ?= examples/polyglot-mini
+QUERIES ?= benchmarks/queries_polyglot.json
+PROVIDER ?= local
+MODEL ?=
+DATA_DIR ?=
+CUDA ?= 0
+
+.PHONY: setup index bench test clean
+
+setup:
+	@if command -v uv >/dev/null 2>&1; then \
+		uv venv --clear $(VENV); \
+		if [ "$$(uname -s)" = "Linux" ] && [ "$(CUDA)" = "0" ]; then \
+			uv pip install --python $(PYTHON) --index-url https://download.pytorch.org/whl/cpu torch; \
+		fi; \
+		uv pip install --python $(PYTHON) -e .; \
+	else \
+		python3 -m venv $(VENV); \
+		$(VENV)/bin/pip install --upgrade pip; \
+		if [ "$$(uname -s)" = "Linux" ] && [ "$(CUDA)" = "0" ]; then \
+			$(VENV)/bin/pip install --index-url https://download.pytorch.org/whl/cpu torch; \
+		fi; \
+		$(VENV)/bin/pip install -e .; \
+	fi
+	@echo "Setup complete. Activate with: source $(VENV)/bin/activate"
+
+index:
+	$(PYTHON) -u -m src.indexer --project $(TARGET) \
+		$(if $(DATA_DIR),--db-dir $(DATA_DIR),) \
+		--provider $(PROVIDER) \
+		$(if $(MODEL),--model $(MODEL),)
+
+bench:
+	$(PYTHON) -u benchmarks/run_benchmark.py --project $(TARGET) \
+		--queries $(QUERIES) \
+		--provider $(PROVIDER) \
+		$(if $(MODEL),--model $(MODEL),)
+
+test:
+	$(VENV)/bin/pytest -v
+
+clean:
+	rm -rf .lancedb_data index_state.json \
+		examples/polyglot-mini/.lancedb_data examples/polyglot-mini/index_state.json \
+		.pytest_cache *.egg-info dist build
+	find . -type d -name "__pycache__" -not -path "./$(VENV)/*" -exec rm -rf {} +

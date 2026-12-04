@@ -1,0 +1,25 @@
+# MicroIndex local database & state
+.lancedb_data/
+index_state.json
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Python caches & build artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+dist/
+build/
+.pytest_cache/
+
+# Cloned OSS benchmark targets
+benchmarks/oss_targets/
+
+# OS / IDE noise
+.DS_Store
+Thumbs.db

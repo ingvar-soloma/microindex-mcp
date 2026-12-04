@@ -1,0 +1,86 @@
+{
+  "_comment": "Choose the section matching your AI coding client. Replace /path/to/microindex-mcp and /path/to/your-project.",
+  "claude_code_or_project_mcp_json": {
+    "mcpServers": {
+      "MicroIndex": {
+        "command": "/path/to/microindex-mcp/.venv/bin/python",
+        "args": [
+          "-u",
+          "/path/to/microindex-mcp/src/mcp_server.py"
+        ],
+        "env": {
+          "PYTHONUNBUFFERED": "1",
+          "HF_HUB_OFFLINE": "1",
+          "INDEXER_DATA_DIR": "/path/to/your-project/.lancedb_data"
+        }
+      }
+    }
+  },
+  "antigravity_multi_project_mcp_config_json": {
+    "mcpServers": {
+      "MicroIndex-myproject": {
+        "command": "/path/to/microindex-mcp/.venv/bin/python",
+        "args": [
+          "-u",
+          "/path/to/microindex-mcp/src/mcp_server.py"
+        ],
+        "env": {
+          "PYTHONUNBUFFERED": "1",
+          "HF_HUB_OFFLINE": "1",
+          "INDEXER_DATA_DIR": "/path/to/your-project/.lancedb_data"
+        }
+      }
+    }
+  },
+  "cursor_mcp_json": {
+    "mcpServers": {
+      "microindex": {
+        "command": "/path/to/microindex-mcp/.venv/bin/python",
+        "args": [
+          "-u",
+          "/path/to/microindex-mcp/src/mcp_server.py"
+        ],
+        "env": {
+          "PYTHONUNBUFFERED": "1",
+          "HF_HUB_OFFLINE": "1",
+          "INDEXER_DATA_DIR": "/path/to/your-project/.lancedb_data"
+        }
+      }
+    }
+  },
+  "vscode_copilot_mcp_json": {
+    "servers": {
+      "microindex": {
+        "type": "stdio",
+        "command": "/path/to/microindex-mcp/.venv/bin/python",
+        "args": [
+          "-u",
+          "/path/to/microindex-mcp/src/mcp_server.py"
+        ],
+        "env": {
+          "PYTHONUNBUFFERED": "1",
+          "HF_HUB_OFFLINE": "1",
+          "INDEXER_DATA_DIR": "/path/to/your-project/.lancedb_data"
+        }
+      }
+    }
+  },
+  "optional_embedding_provider_envs": {
+    "ollama": {
+      "MICROINDEX_EMBEDDING_PROVIDER": "ollama",
+      "MICROINDEX_EMBEDDING_MODEL": "nomic-embed-text",
+      "OLLAMA_BASE_URL": "http://localhost:11434"
+    },
+    "openai_or_compatible": {
+      "MICROINDEX_EMBEDDING_PROVIDER": "openai",
+      "MICROINDEX_EMBEDDING_MODEL": "text-embedding-3-small",
+      "OPENAI_API_KEY": "sk-...",
+      "OPENAI_BASE_URL": "https://api.openai.com/v1"
+    },
+    "gemini": {
+      "MICROINDEX_EMBEDDING_PROVIDER": "gemini",
+      "MICROINDEX_EMBEDDING_MODEL": "text-embedding-004",
+      "GEMINI_API_KEY": "AIza..."
+    }
+  }
+}

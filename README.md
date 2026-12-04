@@ -227,13 +227,14 @@ Adding Go, Rust, Java, C#, Ruby, or Kotlin takes ~15 lines of Python:
 
 ## Version Roadmap (Git Tags)
 
-Evolution path across releases (`v1.0-lite` → `v2.0-hybrid` → `v3.0-contextual`):
+Evolution path across releases (`v1.0-lite` → `v2.0-hybrid` → `v3.0-contextual` → `v4.0-ast-edit`):
 
 | Tag / Milestone | Status | Architecture & Capabilities |
 |---|---|---|
 | **`v1.0-lite`** | Released | AST chunking (Tree-sitter, `<= 1500` chars) + local CPU embeddings (LanceDB) + `AGENT_RULES.md` + `pytest` quality gates |
 | **`v2.0-hybrid`** | Planned | Deterministic AST passport (`Scope`, `Calls`, `Imports`) + Hybrid Search in LanceDB (`Dense + BM25 FTS + RRF`) |
 | **`v3.0-contextual`** | Planned | Two-Stage Retrieval with a lightweight local System-1 Cross-Encoder reranker (narrowing top-20 to top 2–3 chunks) + optional `--enrich` summaries |
+| **`v4.0-ast-edit`** | Planned | Surgical MCP AST editing (`replace_ast_node`, `insert_ast_node`) by Tree-sitter symbol/span with syntax verification and instant incremental re-indexing |
 | **Community / Language Support** | Ongoing | Expanding `src/languages/` (Go, Rust, Java, C#, Kotlin) and running benchmarks on large OSS repositories (`benchmarks/fetch_oss_target.sh`) |
 
 ---

@@ -111,6 +111,11 @@ class LocalEmbeddingProvider(EmbeddingProvider):
         os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
         offline_forced = os.getenv("HF_HUB_OFFLINE", "").strip().lower() in {"1", "true", "yes"}
         cached = _is_hf_model_cached(self._model_name)
+        print(
+            f"[microindex] Loading local model '{self._model_name}' (first import may take a few seconds)...",
+            file=sys.stderr,
+            flush=True,
+        )
 
         # Redirect stdout to stderr during model load so stdio MCP JSON-RPC is never polluted.
         with contextlib.redirect_stdout(sys.stderr):

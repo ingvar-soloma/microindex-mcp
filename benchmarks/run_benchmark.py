@@ -111,6 +111,7 @@ def run_benchmark(
     provider: str | None = None,
     model: str | None = None,
     db_dir: str | Path | None = None,
+    skip_index: bool = False,
 ) -> dict[str, Any]:
     """Index project, run queries, and compute retrieval + token savings metrics."""
     resolved_project = resolve_project_dir(project_dir)
@@ -121,16 +122,20 @@ def run_benchmark(
     queries: list[dict[str, Any]] = json.loads(queries_file.read_text(encoding="utf-8"))
 
     embedder = create_embedding_provider(provider=provider, model=model)
-    index_stats = update_index(
-        resolved_project,
-        db_dir=resolved_db,
-        embedder=embedder,
-    )
+    source_files = discover_source_files(resolved_project)
+    if skip_index:
+        index_stats = None
+    else:
+        index_stats = update_index(
+            resolved_project,
+            db_dir=resolved_db,
+            embedder=embedder,
+        )
 
     db = lancedb.connect(str(resolved_db))
     table = db.open_table(TABLE_NAME)
     encoding = tiktoken.get_encoding("o200k_base")
-    source_files = discover_source_files(resolved_project)
+    print(f"[bench] Running {len(queries)} benchmark queries...", file=sys.stderr, flush=True)
 
     # Warm up embedding model & LanceDB mmap cache before timing queries.
     _ = search_index(
@@ -232,8 +237,8 @@ def run_benchmark(
         "model": embedder.model_name,
         "top_k": top_k,
         "num_queries": len(queries),
-        "total_files": index_stats.total_files,
-        "total_chunks": index_stats.total_chunks,
+        "total_files": index_stats.total_files if index_stats is not None else len(source_files),
+        "total_chunks": index_stats.total_chunks if index_stats is not None else table.count_rows(),
         "hit_at_5": round(hits / n, 4),
         "mrr": round(mrr_sum / n, 4),
         "avg_chunk_precision": round(precision_sum / n, 4),
@@ -338,6 +343,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--provider", default=None, help="Embedding provider override.")
     parser.add_argument("--model", default=None, help="Embedding model override.")
     parser.add_argument("--db-dir", default=None, help="Optional LanceDB directory override.")
+    parser.add_argument("--skip-index", action="store_true", help="Benchmark existing LanceDB index without re-indexing.")
     parser.add_argument("--json-out", default=None, help="Optional path to write JSON metrics.")
 
     args = parser.parse_args(argv)
@@ -348,6 +354,7 @@ def main(argv: list[str] | None = None) -> int:
         provider=args.provider,
         model=args.model,
         db_dir=args.db_dir,
+        skip_index=args.skip_index,
     )
     print_report(report)
 

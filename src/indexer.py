@@ -233,6 +233,13 @@ def update_index(
     )
     unchanged_count = len(desired_ids) - len(to_add_ids)
 
+    print(
+        f"[microindex] Scanned {len(source_files)} files ({len(desired_records)} chunks): "
+        f"{len(to_add_ids)} to embed, {unchanged_count} unchanged, {len(to_delete_ids)} deleted.",
+        file=sys.stderr,
+        flush=True,
+    )
+
     if table is not None and to_delete_ids:
         _delete_ids(table, to_delete_ids)
 
@@ -246,7 +253,21 @@ def update_index(
             f"File: {desired_records[cid]['file_path']}\n{desired_records[cid]['content']}"
             for cid in to_add_ids
         ]
-        vectors = active_embedder.embed(texts_to_embed)
+        vectors: list[list[float]] = []
+        batch_size = 64
+        total_to_embed = len(texts_to_embed)
+        total_batches = (total_to_embed + batch_size - 1) // batch_size
+        for batch_idx in range(0, total_to_embed, batch_size):
+            batch_texts = texts_to_embed[batch_idx : batch_idx + batch_size]
+            vectors.extend(active_embedder.embed(batch_texts))
+            current_batch = (batch_idx // batch_size) + 1
+            if total_batches > 1:
+                print(
+                    f"[microindex] Embedded batch {current_batch}/{total_batches} "
+                    f"({min(batch_idx + batch_size, total_to_embed)}/{total_to_embed} chunks)",
+                    file=sys.stderr,
+                    flush=True,
+                )
         rows = [
             {
                 "id": desired_records[cid]["id"],

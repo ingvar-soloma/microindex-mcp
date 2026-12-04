@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#090d16"/>
+      <stop offset="60%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#06281e"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#10b981"/>
+      <stop offset="100%" stop-color="#34d399"/>
+    </linearGradient>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#1e293b" stroke-width="1" stroke-opacity="0.45"/>
+    </pattern>
+  </defs>
+
+  <rect width="1200" height="630" fill="url(#bg)"/>
+  <rect width="1200" height="630" fill="url(#grid)"/>
+
+  <!-- Top Header -->
+  <rect x="64" y="48" width="312" height="36" rx="18" fill="#10b981" fill-opacity="0.16" stroke="#10b981" stroke-opacity="0.5"/>
+  <text x="220" y="72" text-anchor="middle" fill="#34d399" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="15" font-weight="700" letter-spacing="1.2">MICROINDEX MCP • 5a50f6a</text>
+  <text x="1136" y="72" text-anchor="end" fill="#94a3b8" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="16" font-weight="500">Private Production Codebase</text>
+
+  <!-- Hero Metric -->
+  <text x="64" y="192" fill="url(#accent)" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="108" font-weight="800" letter-spacing="-3">98.9%</text>
+  <text x="64" y="236" fill="#f8fafc" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="28" font-weight="700">Token Savings vs Grep + Full-File Read</text>
+  <text x="64" y="268" fill="#94a3b8" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="17">Measured with tiktoken (o200k_base) across 10 developer queries • local / all-MiniLM-L6-v2</text>
+
+  <!-- Token Comparison Bars -->
+  <rect x="64" y="302" width="1072" height="106" rx="14" fill="#0f172a" fill-opacity="0.85" stroke="#1e293b" stroke-width="1.5"/>
+  <text x="88" y="336" fill="#cbd5e1" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="15" font-weight="600">Baseline (Grep + Read)</text>
+  <rect x="290" y="321" width="540" height="18" rx="9" fill="#334155"/>
+  <text x="1104" y="336" text-anchor="end" fill="#94a3b8" font-family="JetBrains Mono,monospace" font-size="14" font-weight="600">60,666.7 tok/query</text>
+
+  <text x="88" y="382" fill="#34d399" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="15" font-weight="700">MicroIndex (AST + Vec)</text>
+  <rect x="290" y="367" width="14" height="18" rx="9" fill="url(#accent)"/>
+  <text x="1104" y="382" text-anchor="end" fill="#34d399" font-family="JetBrains Mono,monospace" font-size="14" font-weight="700">666.5 tok/query</text>
+
+  <!-- 4 Metric Tiles -->
+  <rect x="64" y="436" width="248" height="112" rx="14" fill="#0f172a" fill-opacity="0.9" stroke="#1e293b" stroke-width="1.5"/>
+  <text x="88" y="470" fill="#94a3b8" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="15" font-weight="600">HIT@5 RECALL</text>
+  <text x="88" y="520" fill="#f8fafc" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="38" font-weight="800">80%</text>
+
+  <rect x="338" y="436" width="248" height="112" rx="14" fill="#0f172a" fill-opacity="0.9" stroke="#1e293b" stroke-width="1.5"/>
+  <text x="362" y="470" fill="#94a3b8" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="15" font-weight="600">MRR</text>
+  <text x="362" y="520" fill="#f8fafc" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="38" font-weight="800">0.80</text>
+
+  <rect x="612" y="436" width="248" height="112" rx="14" fill="#0f172a" fill-opacity="0.9" stroke="#1e293b" stroke-width="1.5"/>
+  <text x="636" y="470" fill="#94a3b8" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="15" font-weight="600">AVG LATENCY</text>
+  <text x="636" y="520" fill="#34d399" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="38" font-weight="800">14.7 ms</text>
+
+  <rect x="886" y="436" width="250" height="112" rx="14" fill="#0f172a" fill-opacity="0.9" stroke="#1e293b" stroke-width="1.5"/>
+  <text x="910" y="470" fill="#94a3b8" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="15" font-weight="600">INDEXED SCALE</text>
+  <text x="910" y="506" fill="#f8fafc" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="26" font-weight="800">329 files</text>
+  <text x="910" y="532" fill="#94a3b8" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="15" font-weight="600">3,838 AST chunks</text>
+
+  <!-- Footer -->
+  <text x="64" y="592" fill="#94a3b8" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="15" font-weight="500">github.com/ingvar-soloma/microindex-mcp • MIT Open Source</text>
+  <text x="1136" y="592" text-anchor="end" fill="#94a3b8" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="15" font-weight="600">Ihor Solomianyi • ingvarsoloma.dev</text>
+</svg>

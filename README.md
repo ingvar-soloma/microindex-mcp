@@ -160,6 +160,12 @@ Want to measure Hit@5 and token savings on your own codebase in 60 seconds? `ben
 # 1-command benchmark on any repository (auto-generates queries + indexes + saves report)
 make bench-repo TARGET=/path/to/your-project COUNT=10
 
+# Add SHARE=1 to also generate an anonymized report, LinkedIn/X post text, and a 1200x630 SVG card:
+make bench-repo TARGET=/path/to/your-project COUNT=10 SHARE=1
+
+# Or generate a share card from any existing benchmark JSON report:
+make share REPORT=benchmarks/reports/.../local__all-MiniLM-L6-v2_....json
+
 # Or synthesize natural-language queries with a local Ollama model:
 make bench-repo TARGET=/path/to/your-project COUNT=10 GEN_PROVIDER=ollama MODEL=llama3.1:8b
 ```

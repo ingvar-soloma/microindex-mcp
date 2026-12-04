@@ -470,6 +470,16 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Do not save report files to --report-dir.",
     )
+    parser.add_argument(
+        "--share",
+        action="store_true",
+        help="Also generate anonymized Markdown, social post text, and 1200x630 SVG viral card.",
+    )
+    parser.add_argument(
+        "--share-label",
+        default="Private Production Codebase",
+        help="Anonymized project label for the viral social card.",
+    )
 
     args = parser.parse_args(argv)
     report = run_benchmark(
@@ -485,7 +495,19 @@ def main(argv: list[str] | None = None) -> int:
 
     if not args.no_save:
         md_path, json_path = save_report_files(report, args.report_dir)
-        print(f"\nSaved benchmark report:\n  Markdown: {md_path}\n  JSON:     {json_path}")
+        print(_color(f"\nSaved benchmark report:\n  Markdown: {md_path}\n  JSON:     {json_path}", "36"))
+        if args.share:
+            from benchmarks.share_card import generate_share_bundle
+
+            bundle = generate_share_bundle(
+                report,
+                out_dir=json_path.parent,
+                stem=json_path.stem,
+                label=args.share_label,
+            )
+            print(_color("Generated anonymized social share bundle:", "1;32"))
+            for key, path in bundle.items():
+                print(f"  {key:8s}: {path}")
 
     if args.json_out:
         out_path = Path(args.json_out)

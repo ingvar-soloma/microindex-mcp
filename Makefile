@@ -10,8 +10,10 @@ OUT ?=
 COUNT ?= 6
 GEN_PROVIDER ?= offline-template
 GEN_MODEL ?=
+SHARE ?= 0
+REPORT ?=
 
-.PHONY: setup index bench gen-queries bench-repo test clean
+.PHONY: setup index bench gen-queries bench-repo share test clean
 
 setup:
 	@if command -v uv >/dev/null 2>&1; then \
@@ -40,7 +42,8 @@ bench:
 	$(PYTHON) -u benchmarks/run_benchmark.py --project $(TARGET) \
 		--queries $(QUERIES) \
 		--provider $(PROVIDER) \
-		$(if $(MODEL),--model $(MODEL),)
+		$(if $(MODEL),--model $(MODEL),) \
+		$(if $(filter 1,$(SHARE)),--share,)
 
 gen-queries:
 	$(PYTHON) -u benchmarks/generate_queries.py --project $(TARGET) \
@@ -53,7 +56,11 @@ bench-repo: gen-queries
 	$(PYTHON) -u benchmarks/run_benchmark.py --project $(TARGET) \
 		--queries $(if $(OUT),$(OUT),benchmarks/queries_$(shell basename "$(TARGET)").json) \
 		--provider $(PROVIDER) \
-		$(if $(MODEL),--model $(MODEL),)
+		$(if $(MODEL),--model $(MODEL),) \
+		$(if $(filter 1,$(SHARE)),--share,)
+
+share:
+	$(PYTHON) -u benchmarks/share_card.py "$(REPORT)"
 
 test:
 	$(VENV)/bin/pytest -v

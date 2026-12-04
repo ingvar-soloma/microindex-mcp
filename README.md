@@ -98,6 +98,22 @@ Measured via `make bench` using `tiktoken` (`o200k_base`) against a realistic **
 </details>
 <!-- BENCHMARK_TABLE_END -->
 
+### Real-World Production Monorepo Case Study (Anonymized)
+Tested on a private polyglot production monorepo (**329 source files**, **3,838 AST chunks**, PHP + Vue 3 + Python) using 10 queries auto-generated from recent git commits (`offline-template` mode, `local` `all-MiniLM-L6-v2` on CPU):
+
+| Metric | Value |
+|---|---|
+| **Hit@5** | `0.90` (90.0%) |
+| **MRR** | `0.5983` |
+| **Avg Chunk Precision** | `0.14` (14.0%) |
+| **Latency (Avg / P50 / P95)** | `15.6 / 15.0 / 17.3 ms` |
+| **Avg Tokens / Query (MicroIndex)** | `804.9 tok` |
+| **Avg Tokens / Query (Baseline)** | `258,255.6 tok` |
+| **Total Tokens (MicroIndex vs Baseline)** | `8,049 vs 2,582,556 tok` |
+| **Token Savings vs Baseline** | **`99.69%`** |
+
+> *Why this matters:* `v1.0-lite` keeps context fixed at ~`805 tok/query` with `15.6 ms` latency and `90% Hit@5` across 3,838 chunks, while `MRR = 0.5983` and `Precision = 0.14` empirically show why **`v2.0-hybrid`** (BM25 + RRF) and **`v3.0-contextual`** (Cross-Encoder reranking) are next on the roadmap.
+
 ---
 
 ## Install Once, Index Any Project (Own-Project Deployment)

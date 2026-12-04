@@ -154,13 +154,11 @@ Register a stdio MCP server pointing to the shared `microindex-mcp` `.venv` and 
 Want to measure Hit@5 and token savings on your own codebase in 60 seconds? `benchmarks/generate_queries.py` samples random non-merge commits and builds a query suite compatible with `make bench`:
 
 ```bash
-# 100% local deterministic mode (default — zero code leaves your machine)
-# Saves to benchmarks/queries_<project-name>.json automatically
-make gen-queries TARGET=/path/to/your-project COUNT=6
-make bench TARGET=/path/to/your-project QUERIES=benchmarks/queries_your-project.json
+# 1-command benchmark on any repository (auto-generates queries + indexes + saves report)
+make bench-repo TARGET=/path/to/your-project COUNT=10
 
 # Or synthesize natural-language queries with a local Ollama model:
-make gen-queries TARGET=/path/to/your-project GEN_PROVIDER=ollama MODEL=llama3.1:8b
+make bench-repo TARGET=/path/to/your-project COUNT=10 GEN_PROVIDER=ollama MODEL=llama3.1:8b
 ```
 
 > **Privacy Warning:** Using cloud LLM providers (`GEN_PROVIDER=openai` or `GEN_PROVIDER=gemini`) sends sampled commit messages and diff snippets to that external API (an interactive confirmation prompt is shown before any request). For private/NDA repositories, use `offline-template` (default) or `ollama`.

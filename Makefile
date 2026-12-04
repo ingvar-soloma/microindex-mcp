@@ -10,7 +10,7 @@ OUT ?=
 COUNT ?= 6
 GEN_PROVIDER ?= offline-template
 
-.PHONY: setup index bench gen-queries test clean
+.PHONY: setup index bench gen-queries bench-repo test clean
 
 setup:
 	@if command -v uv >/dev/null 2>&1; then \
@@ -46,6 +46,12 @@ gen-queries:
 		--count $(COUNT) \
 		$(if $(OUT),--out $(OUT),) \
 		--provider $(GEN_PROVIDER) \
+		$(if $(MODEL),--model $(MODEL),)
+
+bench-repo: gen-queries
+	$(PYTHON) -u benchmarks/run_benchmark.py --project $(TARGET) \
+		--queries $(if $(OUT),$(OUT),benchmarks/queries_$(shell basename "$(TARGET)").json) \
+		--provider $(PROVIDER) \
 		$(if $(MODEL),--model $(MODEL),)
 
 test:

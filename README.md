@@ -246,6 +246,7 @@ Evolution path across releases (`v1.0-lite` → `v2.0-hybrid` → `v3.0-contextu
 
 Released under the [MIT License](LICENSE).
 
+- **Repository:** [github.com/ingvar-soloma/microindex-mcp](https://github.com/ingvar-soloma/microindex-mcp)
 - **Author:** Ihor Solomianyi ([ingvarsoloma.dev](https://ingvarsoloma.dev) | [LinkedIn](https://www.linkedin.com/in/ingvar-soloma/))
 - **Open-Source Attribution:** If `microindex-mcp` saves you tokens, speeds up your team, or inspires your own tooling, please keep a link back to the original repository and credit the author when sharing benchmarks or derivatives.
 

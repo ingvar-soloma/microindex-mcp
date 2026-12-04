@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import json
 import os
+import subprocess
 import sys
 import time
 from dataclasses import asdict, dataclass
@@ -86,9 +87,36 @@ def _is_ignored_dir(dir_name: str) -> bool:
     return dir_name in IGNORED_DIRS or dir_name.startswith(".")
 
 
+def _has_ignored_part(rel_path: Path) -> bool:
+    for part in rel_path.parts[:-1]:
+        if _is_ignored_dir(part):
+            return True
+    return rel_path.name.startswith(".")
+
+
 def discover_source_files(project_dir: Path) -> list[Path]:
-    """Walk project_dir returning sorted supported source files while pruning ignored directories."""
-    files: list[Path] = []
+    """Walk project_dir returning sorted supported source files, respecting .gitignore when present."""
+    if (project_dir / ".git").exists():
+        proc = subprocess.run(
+            ["git", "-C", str(project_dir), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode == 0:
+            files: list[Path] = []
+            for raw_rel in proc.stdout.split("\0"):
+                if not raw_rel:
+                    continue
+                rel = Path(raw_rel)
+                if _has_ignored_part(rel):
+                    continue
+                full_path = project_dir / rel
+                if full_path.is_file() and get_extractor(full_path) is not None:
+                    files.append(full_path)
+            return sorted(set(files))
+
+    files = []
     for root, dirs, filenames in os.walk(project_dir):
         dirs[:] = sorted(d for d in dirs if not _is_ignored_dir(d))
         root_path = Path(root)

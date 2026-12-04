@@ -8,6 +8,7 @@ import math
 import re
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -329,6 +330,60 @@ def print_report(report: dict[str, Any]) -> None:
     )
 
 
+def _render_markdown_report(report: dict[str, Any]) -> str:
+    s = report["summary"]
+    project_name = Path(s["project_dir"]).name
+    lines = [
+        f"# MicroIndex Benchmark Report (`{project_name}`)",
+        "",
+        f"- **Generated:** `{datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC')}`",
+        f"- **Provider / Model:** `{s['provider']}` (`{s['model']}`)",
+        f"- **Files / AST Chunks / Queries:** `{s['total_files']}` files | `{s['total_chunks']}` chunks | `{s['num_queries']}` queries",
+        "",
+        "## Summary",
+        "",
+        "| Metric | Value |",
+        "|---|---|",
+        f"| **Hit@5** | `{s['hit_at_5']:.2f}` ({s['hit_at_5'] * 100:.1f}%) |",
+        f"| **MRR** | `{s['mrr']:.4f}` |",
+        f"| **Avg Chunk Precision** | `{s['avg_chunk_precision']:.2f}` ({s['avg_chunk_precision'] * 100:.1f}%) |",
+        f"| **Latency (Avg / P50 / P95)** | `{s['latency_avg_ms']:.1f} / {s['latency_p50_ms']:.1f} / {s['latency_p95_ms']:.1f} ms` |",
+        f"| **Avg Tokens / Query (MicroIndex)** | `{s['avg_ast_tokens_per_query']:.1f} tok` |",
+        f"| **Avg Tokens / Query (Baseline)** | `{s['avg_baseline_tokens_per_query']:.1f} tok` |",
+        f"| **Total Tokens (MicroIndex vs Baseline)** | `{s['total_ast_tokens']} vs {s['total_baseline_tokens']} tok` |",
+        f"| **Token Savings vs Baseline** | **`{s['token_savings_pct']:.2f}%`** |",
+        "",
+        "## Per-Query Breakdown",
+        "",
+        "| Query ID | Category | Hit@5 | RR | Prec | Latency | AST Tok | Base Tok | Saved |",
+        "|---|---|---|---|---|---|---|---|---|",
+    ]
+    for q in report["per_query"]:
+        status = "PASS" if q["hit_at_k"] else "MISS"
+        lines.append(
+            f"| `{q['id']}` | `{q['category']}` | {status} | {q['reciprocal_rank']:.2f} | "
+            f"{q['chunk_precision']:.2f} | {q['latency_ms']:.1f} ms | {q['ast_tokens']} | "
+            f"{q['baseline_tokens']} | {q['token_savings_pct']:.1f}% |"
+        )
+    lines.append("")
+    return "\n".join(lines)
+
+
+def save_report_files(report: dict[str, Any], report_dir: str | Path) -> tuple[Path, Path]:
+    """Save timestamped Markdown and JSON benchmark reports into report_dir."""
+    out_dir = Path(report_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    project_name = re.sub(r"[^A-Za-z0-9_.-]+", "_", Path(report["summary"]["project_dir"]).name)
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    stem = f"{project_name}_{stamp}"
+
+    md_path = out_dir / f"{stem}.md"
+    json_path = out_dir / f"{stem}.json"
+    md_path.write_text(_render_markdown_report(report), encoding="utf-8")
+    json_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    return md_path, json_path
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Benchmark MicroIndex AST+Vector retrieval vs Baseline grep+read."
@@ -345,6 +400,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--db-dir", default=None, help="Optional LanceDB directory override.")
     parser.add_argument("--skip-index", action="store_true", help="Benchmark existing LanceDB index without re-indexing.")
     parser.add_argument("--json-out", default=None, help="Optional path to write JSON metrics.")
+    parser.add_argument(
+        "--report-dir",
+        default="benchmarks/reports",
+        help="Directory to auto-save Markdown + JSON reports (default: benchmarks/reports).",
+    )
+    parser.add_argument(
+        "--no-save",
+        action="store_true",
+        help="Do not save report files to --report-dir.",
+    )
 
     args = parser.parse_args(argv)
     report = run_benchmark(
@@ -357,6 +422,10 @@ def main(argv: list[str] | None = None) -> int:
         skip_index=args.skip_index,
     )
     print_report(report)
+
+    if not args.no_save:
+        md_path, json_path = save_report_files(report, args.report_dir)
+        print(f"\nSaved benchmark report:\n  Markdown: {md_path}\n  JSON:     {json_path}")
 
     if args.json_out:
         out_path = Path(args.json_out)

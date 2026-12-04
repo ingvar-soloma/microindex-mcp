@@ -18,24 +18,28 @@
   <rect width="1200" height="630" fill="url(#grid)"/>
 
   <!-- Top Header -->
-  <rect x="64" y="48" width="312" height="36" rx="18" fill="#10b981" fill-opacity="0.16" stroke="#10b981" stroke-opacity="0.5"/>
-  <text x="220" y="72" text-anchor="middle" fill="#34d399" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="15" font-weight="700" letter-spacing="1.2">MICROINDEX MCP • 5a50f6a</text>
-  <text x="1136" y="72" text-anchor="end" fill="#94a3b8" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="16" font-weight="500">Private Production Codebase</text>
+  <rect x="64" y="48" width="334" height="36" rx="18" fill="#10b981" fill-opacity="0.16" stroke="#10b981" stroke-opacity="0.5"/>
+  <text x="231" y="72" text-anchor="middle" fill="#34d399" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="15" font-weight="700" letter-spacing="1.2">MICROINDEX MCP • v1.0-lite</text>
+  <text x="1136" y="72" text-anchor="end" fill="#94a3b8" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="16" font-weight="500">Monorepo A (PHP + Vue 3 + Python)</text>
 
   <!-- Hero Metric -->
-  <text x="64" y="192" fill="url(#accent)" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="108" font-weight="800" letter-spacing="-3">98.9%</text>
-  <text x="64" y="236" fill="#f8fafc" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="28" font-weight="700">Token Savings vs Grep + Full-File Read</text>
-  <text x="64" y="268" fill="#94a3b8" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="17">Measured with tiktoken (o200k_base) across 10 developer queries • local / all-MiniLM-L6-v2</text>
+  <text x="64" y="186" fill="url(#accent)" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="104" font-weight="800" letter-spacing="-3">90.4%</text>
+  <text x="64" y="228" fill="#f8fafc" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="25" font-weight="700">Token Savings vs rg + Targeted (±30L) • 98.8% vs Full-File Read</text>
+  <text x="64" y="260" fill="#94a3b8" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="17">Measured with tiktoken (o200k_base) across 10 developer queries • local / all-MiniLM-L6-v2</text>
 
-  <!-- Token Comparison Bars -->
-  <rect x="64" y="302" width="1072" height="106" rx="14" fill="#0f172a" fill-opacity="0.85" stroke="#1e293b" stroke-width="1.5"/>
-  <text x="88" y="336" fill="#cbd5e1" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="15" font-weight="600">Baseline (Grep + Read)</text>
-  <rect x="290" y="321" width="540" height="18" rx="9" fill="#334155"/>
-  <text x="1104" y="336" text-anchor="end" fill="#94a3b8" font-family="JetBrains Mono,monospace" font-size="14" font-weight="600">60,666.7 tok/query</text>
+  <!-- Token Comparison Bars (3-way) -->
+  <rect x="64" y="290" width="1072" height="128" rx="14" fill="#0f172a" fill-opacity="0.85" stroke="#1e293b" stroke-width="1.5"/>
+  <text x="88" y="320" fill="#94a3b8" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="14" font-weight="600">Grep + Full-File</text>
+  <rect x="290" y="307" width="540" height="14" rx="7" fill="#334155"/>
+  <text x="1104" y="320" text-anchor="end" fill="#94a3b8" font-family="JetBrains Mono,monospace" font-size="14" font-weight="600">60,666.7 tok/query</text>
 
-  <text x="88" y="382" fill="#34d399" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="15" font-weight="700">MicroIndex (AST + Vec)</text>
-  <rect x="290" y="367" width="14" height="18" rx="9" fill="url(#accent)"/>
-  <text x="1104" y="382" text-anchor="end" fill="#34d399" font-family="JetBrains Mono,monospace" font-size="14" font-weight="700">666.5 tok/query</text>
+  <text x="88" y="358" fill="#fbbf24" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="14" font-weight="600">rg + Targeted (±30L)</text>
+  <rect x="290" y="345" width="65" height="14" rx="7" fill="#f59e0b" fill-opacity="0.85"/>
+  <text x="1104" y="358" text-anchor="end" fill="#fbbf24" font-family="JetBrains Mono,monospace" font-size="14" font-weight="600">7,332.3 tok/query</text>
+
+  <text x="88" y="396" fill="#34d399" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="14" font-weight="700">MicroIndex (AST + Vec)</text>
+  <rect x="290" y="383" width="14" height="14" rx="7" fill="url(#accent)"/>
+  <text x="1104" y="396" text-anchor="end" fill="#34d399" font-family="JetBrains Mono,monospace" font-size="14" font-weight="700">705.6 tok/query</text>
 
   <!-- 4 Metric Tiles -->
   <rect x="64" y="436" width="248" height="112" rx="14" fill="#0f172a" fill-opacity="0.9" stroke="#1e293b" stroke-width="1.5"/>
@@ -48,12 +52,12 @@
 
   <rect x="612" y="436" width="248" height="112" rx="14" fill="#0f172a" fill-opacity="0.9" stroke="#1e293b" stroke-width="1.5"/>
   <text x="636" y="470" fill="#94a3b8" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="15" font-weight="600">AVG LATENCY</text>
-  <text x="636" y="520" fill="#34d399" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="38" font-weight="800">14.7 ms</text>
+  <text x="636" y="520" fill="#34d399" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="38" font-weight="800">15.9 ms</text>
 
   <rect x="886" y="436" width="250" height="112" rx="14" fill="#0f172a" fill-opacity="0.9" stroke="#1e293b" stroke-width="1.5"/>
   <text x="910" y="470" fill="#94a3b8" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="15" font-weight="600">INDEXED SCALE</text>
   <text x="910" y="506" fill="#f8fafc" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="26" font-weight="800">329 files</text>
-  <text x="910" y="532" fill="#94a3b8" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="15" font-weight="600">3,838 AST chunks</text>
+  <text x="910" y="532" fill="#94a3b8" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="15" font-weight="600">3,811 AST chunks</text>
 
   <!-- Footer -->
   <text x="64" y="592" fill="#94a3b8" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="15" font-weight="500">github.com/ingvar-soloma/microindex-mcp • MIT Open Source</text>

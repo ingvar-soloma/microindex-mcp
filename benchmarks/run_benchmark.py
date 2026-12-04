@@ -99,29 +99,31 @@ def _prepare_baseline_corpus(
     project_dir: Path,
     source_files: list[Path],
     encoding: tiktoken.Encoding,
-) -> tuple[list[tuple[str, int]], int]:
-    """Pre-read and pre-tokenize repository files once for baseline grep+read simulation."""
-    corpus: list[tuple[str, int]] = []
+) -> tuple[list[tuple[str, list[str], str, int]], int]:
+    """Pre-read and pre-tokenize repository files once for baseline simulations."""
+    corpus: list[tuple[str, list[str], str, int]] = []
     total_repo_tokens = 0
     for path in source_files:
         text = path.read_text(encoding="utf-8", errors="replace")
-        rel_text = f"{path.relative_to(project_dir).as_posix()}\n{text}".lower()
+        rel_path = path.relative_to(project_dir).as_posix()
+        lines = text.splitlines()
+        rel_text = f"{rel_path}\n{text}".lower()
         tok_count = len(encoding.encode(text, disallowed_special=()))
-        corpus.append((rel_text, tok_count))
+        corpus.append((rel_path, lines, rel_text, tok_count))
         total_repo_tokens += tok_count
     return corpus, total_repo_tokens
 
 
 def _baseline_grep_read(
-    corpus: list[tuple[str, int]],
+    corpus: list[tuple[str, list[str], str, int]],
     total_repo_tokens: int,
     keywords: list[str],
 ) -> tuple[int, int]:
-    """Simulate a baseline coding agent: grep keywords, then read matching files in full."""
+    """Simulate Baseline 1: keyword grep, then read all matching files in full."""
     matched_tokens = 0
     matched_files = 0
 
-    for rel_text, tok_count in corpus:
+    for _rel_path, _lines, rel_text, tok_count in corpus:
         if keywords and any(kw in rel_text for kw in keywords):
             matched_tokens += tok_count
             matched_files += 1
@@ -130,6 +132,105 @@ def _baseline_grep_read(
     if matched_files == 0:
         return total_repo_tokens, len(corpus)
     return matched_tokens, matched_files
+
+
+def _merge_line_intervals(intervals: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    if not intervals:
+        return []
+    sorted_iv = sorted(intervals)
+    merged: list[tuple[int, int]] = [sorted_iv[0]]
+    for start, end in sorted_iv[1:]:
+        prev_start, prev_end = merged[-1]
+        if start <= prev_end + 1:
+            merged[-1] = (prev_start, max(prev_end, end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def _baseline_rg_targeted_read(
+    corpus: list[tuple[str, list[str], str, int]],
+    total_repo_tokens: int,
+    keywords: list[str],
+    encoding: tiktoken.Encoding,
+    expected_files: set[str],
+    expected_terms: list[str],
+    *,
+    top_k: int = 5,
+    window_lines: int = 30,
+    max_windows_per_file: int = 3,
+    max_rg_lines: int = 50,
+) -> tuple[int, int, bool]:
+    """Simulate Baseline 2: `rg -n` search + targeted ±window_lines reads on top-K files."""
+    if not keywords:
+        return total_repo_tokens, len(corpus), False
+
+    file_matches: list[tuple[int, int, str, list[str], list[int]]] = []
+    for rel_path, lines, _rel_text, _tok_count in corpus:
+        matched_lines: list[int] = []
+        matched_kws: set[str] = set()
+        for idx, line in enumerate(lines):
+            low = line.lower()
+            hit_kws = [kw for kw in keywords if kw in low]
+            if hit_kws:
+                matched_lines.append(idx)
+                matched_kws.update(hit_kws)
+        if matched_lines:
+            file_matches.append((len(matched_kws), len(matched_lines), rel_path, lines, matched_lines))
+
+    if not file_matches:
+        return total_repo_tokens, len(corpus), False
+
+    file_matches.sort(key=lambda item: (-item[0], -item[1], item[2]))
+
+    # 1) Token cost of `rg -n` output (capped at max_rg_lines, like `rg -n ... | head -n 50`).
+    rg_output_lines: list[str] = []
+    for _distinct, _cnt, rel_path, lines, matched_lines in file_matches:
+        for ln in matched_lines:
+            rg_output_lines.append(f"{rel_path}:{ln + 1}:{lines[ln][:200]}")
+            if len(rg_output_lines) >= max_rg_lines:
+                break
+        if len(rg_output_lines) >= max_rg_lines:
+            break
+
+    # 2) Token cost of targeted line-window reads across top_k ranked files.
+    top_files = file_matches[:top_k]
+    slice_parts: list[str] = []
+    rg_hit = False
+
+    for _distinct, _cnt, rel_path, lines, matched_lines in top_files:
+        if not lines:
+            continue
+        selected_centers: list[int] = []
+        for ln in matched_lines:
+            if not selected_centers or all(abs(ln - c) > window_lines for c in selected_centers):
+                selected_centers.append(ln)
+                if len(selected_centers) >= max_windows_per_file:
+                    break
+
+        intervals = [
+            (max(0, c - window_lines), min(len(lines) - 1, c + window_lines))
+            for c in selected_centers
+        ]
+        merged = _merge_line_intervals(intervals)
+
+        file_slice_texts: list[str] = []
+        for start, end in merged:
+            snippet = "\n".join(lines[start : end + 1])
+            file_slice_texts.append(snippet)
+            slice_parts.append(f"{rel_path}:{start + 1}-{end + 1}\n{snippet}")
+
+        if rel_path in expected_files:
+            if not expected_terms:
+                rg_hit = True
+            else:
+                combined_low = "\n".join(file_slice_texts).lower()
+                if any(term.lower() in combined_low for term in expected_terms):
+                    rg_hit = True
+
+    total_payload = "\n".join(rg_output_lines) + "\n\n" + "\n\n".join(slice_parts)
+    rg_tokens = len(encoding.encode(total_payload, disallowed_special=()))
+    return rg_tokens, len(top_files), rg_hit
 
 
 def _is_chunk_relevant(hit: dict[str, Any], expected_files: set[str], expected_terms: list[str]) -> bool:
@@ -189,10 +290,12 @@ def run_benchmark(
     per_query: list[dict[str, Any]] = []
     latencies_ms: list[float] = []
     hits = 0
+    rg_hits = 0
     mrr_sum = 0.0
     precision_sum = 0.0
     total_ast_tokens = 0
     total_baseline_tokens = 0
+    total_rg_tokens = 0
 
     for item in queries:
         query_text = str(item["query"])
@@ -233,18 +336,34 @@ def run_benchmark(
         baseline_tokens, baseline_files = _baseline_grep_read(
             baseline_corpus, total_repo_tokens, grep_keywords
         )
+        rg_tokens, rg_files, rg_hit = _baseline_rg_targeted_read(
+            baseline_corpus,
+            total_repo_tokens,
+            grep_keywords,
+            encoding,
+            expected_files,
+            expected_terms,
+            top_k=top_k,
+        )
 
         savings_pct = (
             ((baseline_tokens - ast_tokens) / baseline_tokens) * 100.0
             if baseline_tokens > 0
             else 0.0
         )
+        rg_savings_pct = (
+            ((rg_tokens - ast_tokens) / rg_tokens) * 100.0
+            if rg_tokens > 0
+            else 0.0
+        )
 
         hits += int(hit_at_k)
+        rg_hits += int(rg_hit)
         mrr_sum += rr
         precision_sum += chunk_precision
         total_ast_tokens += ast_tokens
         total_baseline_tokens += baseline_tokens
+        total_rg_tokens += rg_tokens
 
         per_query.append(
             {
@@ -259,6 +378,10 @@ def run_benchmark(
                 "baseline_tokens": baseline_tokens,
                 "baseline_files_read": baseline_files,
                 "token_savings_pct": round(savings_pct, 2),
+                "rg_hit_at_k": rg_hit,
+                "rg_tokens": rg_tokens,
+                "rg_files_read": rg_files,
+                "rg_savings_pct": round(rg_savings_pct, 2),
             }
         )
 
@@ -267,6 +390,11 @@ def run_benchmark(
     overall_savings = (
         ((total_baseline_tokens - total_ast_tokens) / total_baseline_tokens) * 100.0
         if total_baseline_tokens > 0
+        else 0.0
+    )
+    overall_rg_savings = (
+        ((total_rg_tokens - total_ast_tokens) / total_rg_tokens) * 100.0
+        if total_rg_tokens > 0
         else 0.0
     )
 
@@ -281,6 +409,7 @@ def run_benchmark(
         "total_files": index_stats.total_files if index_stats is not None else len(source_files),
         "total_chunks": index_stats.total_chunks if index_stats is not None else table.count_rows(),
         "hit_at_5": round(hits / n, 4),
+        "rg_hit_at_5": round(rg_hits / n, 4),
         "mrr": round(mrr_sum / n, 4),
         "avg_chunk_precision": round(precision_sum / n, 4),
         "latency_avg_ms": round(sum(latencies_ms) / n, 2),
@@ -288,9 +417,12 @@ def run_benchmark(
         "latency_p95_ms": round(_percentile(sorted_lat, 0.95), 2),
         "avg_ast_tokens_per_query": round(total_ast_tokens / n, 1),
         "avg_baseline_tokens_per_query": round(total_baseline_tokens / n, 1),
+        "avg_rg_tokens_per_query": round(total_rg_tokens / n, 1),
         "total_ast_tokens": total_ast_tokens,
         "total_baseline_tokens": total_baseline_tokens,
+        "total_rg_tokens": total_rg_tokens,
         "token_savings_pct": round(overall_savings, 2),
+        "rg_token_savings_pct": round(overall_rg_savings, 2),
     }
 
     return {"summary": summary, "per_query": per_query}
@@ -337,9 +469,12 @@ def print_report(report: dict[str, Any]) -> None:
     top_k_label = f"Hit@{int(s.get('top_k', 5))}"
     hit_color = "1;32" if s["hit_at_5"] >= 0.80 else ("1;33" if s["hit_at_5"] >= 0.60 else "1;31")
     sav_color = "1;32" if s["token_savings_pct"] >= 80.0 else ("1;33" if s["token_savings_pct"] >= 50.0 else "1;31")
+    rg_sav = s.get("rg_token_savings_pct", 0.0)
+    rg_sav_color = "1;32" if rg_sav >= 50.0 else ("1;33" if rg_sav >= 20.0 else "1;31")
 
     summary_rows = [
-        [top_k_label, f"{s['hit_at_5']:.2f} ({s['hit_at_5'] * 100:.1f}%)"],
+        [top_k_label + " (MicroIndex)", f"{s['hit_at_5']:.2f} ({s['hit_at_5'] * 100:.1f}%)"],
+        [top_k_label + " (rg + Targeted)", f"{s['rg_hit_at_5']:.2f} ({s['rg_hit_at_5'] * 100:.1f}%)"],
         ["MRR", f"{s['mrr']:.4f}"],
         ["Avg Chunk Precision", f"{s['avg_chunk_precision']:.2f} ({s['avg_chunk_precision'] * 100:.1f}%)"],
         [
@@ -347,33 +482,48 @@ def print_report(report: dict[str, Any]) -> None:
             f"{s['latency_avg_ms']:.1f} / {s['latency_p50_ms']:.1f} / {s['latency_p95_ms']:.1f} ms",
         ],
         ["Avg Tokens / Query (MicroIndex)", f"{s['avg_ast_tokens_per_query']:.1f} tok"],
-        ["Avg Tokens / Query (Baseline)", f"{s['avg_baseline_tokens_per_query']:.1f} tok"],
+        ["Avg Tokens / Query (Grep + Full-File)", f"{s['avg_baseline_tokens_per_query']:.1f} tok"],
+        ["Avg Tokens / Query (rg + Targeted ±30L)", f"{s['avg_rg_tokens_per_query']:.1f} tok"],
         [
-            "Total Tokens (MicroIndex vs Baseline)",
-            f"{s['total_ast_tokens']} vs {s['total_baseline_tokens']} tok",
+            "Total Tokens (AST vs Full / rg)",
+            f"{s['total_ast_tokens']} vs {s['total_baseline_tokens']} / {s['total_rg_tokens']} tok",
         ],
-        ["Token Savings vs Baseline", f"{s['token_savings_pct']:.2f}%"],
+        ["Token Savings vs Grep + Full-File", f"{s['token_savings_pct']:.2f}%"],
+        ["Token Savings vs rg + Targeted ±30L", f"{rg_sav:.2f}%"],
     ]
-    print(_render_ascii_table(["Metric", "Value"], summary_rows, cell_colors={(0, 1): hit_color, (7, 1): sav_color}))
+    print(
+        _render_ascii_table(
+            ["Metric", "Value"],
+            summary_rows,
+            cell_colors={(0, 1): hit_color, (9, 1): sav_color, (10, 1): rg_sav_color},
+        )
+    )
 
     print(_color("\nPer-Query Breakdown:\n", "1;36"))
     query_rows: list[list[str]] = []
     query_colors: dict[tuple[int, int], str] = {}
     for r_idx, q in enumerate(report["per_query"]):
         status = "PASS" if q["hit_at_k"] else "MISS"
+        rg_status = "PASS" if q.get("rg_hit_at_k") else "MISS"
         query_colors[(r_idx, 2)] = "1;32" if q["hit_at_k"] else "1;31"
-        query_colors[(r_idx, 8)] = "32" if q["token_savings_pct"] >= 80.0 else ("33" if q["token_savings_pct"] >= 50.0 else "31")
+        query_colors[(r_idx, 3)] = "1;32" if q.get("rg_hit_at_k") else "1;31"
+        query_colors[(r_idx, 10)] = "32" if q["token_savings_pct"] >= 80.0 else ("33" if q["token_savings_pct"] >= 50.0 else "31")
+        rg_q_sav = q.get("rg_savings_pct", 0.0)
+        query_colors[(r_idx, 11)] = "32" if rg_q_sav >= 50.0 else ("33" if rg_q_sav >= 20.0 else "31")
         query_rows.append(
             [
                 q["id"],
                 q["category"],
                 status,
+                rg_status,
                 f"{q['reciprocal_rank']:.2f}",
                 f"{q['chunk_precision']:.2f}",
                 f"{q['latency_ms']:.1f} ms",
                 str(q["ast_tokens"]),
                 str(q["baseline_tokens"]),
+                str(q.get("rg_tokens", 0)),
                 f"{q['token_savings_pct']:.1f}%",
+                f"{rg_q_sav:.1f}%",
             ]
         )
     print(
@@ -382,12 +532,15 @@ def print_report(report: dict[str, Any]) -> None:
                 "Query ID",
                 "Category",
                 top_k_label,
+                "rg Hit",
                 "RR",
                 "Prec",
                 "Latency",
                 "AST Tok",
-                "Base Tok",
-                "Saved",
+                "Full Tok",
+                "rg Tok",
+                "vs Full",
+                "vs rg",
             ],
             query_rows,
             cell_colors=query_colors,
@@ -411,26 +564,30 @@ def _render_markdown_report(report: dict[str, Any]) -> str:
         "",
         "| Metric | Value |",
         "|---|---|",
-        f"| **{top_k_label}** | `{s['hit_at_5']:.2f}` ({s['hit_at_5'] * 100:.1f}%) |",
+        f"| **{top_k_label} (MicroIndex)** | `{s['hit_at_5']:.2f}` ({s['hit_at_5'] * 100:.1f}%) |",
+        f"| **{top_k_label} (rg + Targeted)** | `{s.get('rg_hit_at_5', 0.0):.2f}` ({s.get('rg_hit_at_5', 0.0) * 100:.1f}%) |",
         f"| **MRR** | `{s['mrr']:.4f}` |",
         f"| **Avg Chunk Precision** | `{s['avg_chunk_precision']:.2f}` ({s['avg_chunk_precision'] * 100:.1f}%) |",
         f"| **Latency (Avg / P50 / P95)** | `{s['latency_avg_ms']:.1f} / {s['latency_p50_ms']:.1f} / {s['latency_p95_ms']:.1f} ms` |",
         f"| **Avg Tokens / Query (MicroIndex)** | `{s['avg_ast_tokens_per_query']:.1f} tok` |",
-        f"| **Avg Tokens / Query (Baseline)** | `{s['avg_baseline_tokens_per_query']:.1f} tok` |",
-        f"| **Total Tokens (MicroIndex vs Baseline)** | `{s['total_ast_tokens']} vs {s['total_baseline_tokens']} tok` |",
-        f"| **Token Savings vs Baseline** | **`{s['token_savings_pct']:.2f}%`** |",
+        f"| **Avg Tokens / Query (Grep + Full-File)** | `{s['avg_baseline_tokens_per_query']:.1f} tok` |",
+        f"| **Avg Tokens / Query (rg + Targeted ±30L)** | `{s.get('avg_rg_tokens_per_query', 0.0):.1f} tok` |",
+        f"| **Total Tokens (AST vs Full / rg)** | `{s['total_ast_tokens']} vs {s['total_baseline_tokens']} / {s.get('total_rg_tokens', 0)} tok` |",
+        f"| **Token Savings vs Grep + Full-File** | **`{s['token_savings_pct']:.2f}%`** |",
+        f"| **Token Savings vs rg + Targeted ±30L** | **`{s.get('rg_token_savings_pct', 0.0):.2f}%`** |",
         "",
         "## Per-Query Breakdown",
         "",
-        f"| Query ID | Category | {top_k_label} | RR | Prec | Latency | AST Tok | Base Tok | Saved |",
-        "|---|---|---|---|---|---|---|---|---|",
+        f"| Query ID | Category | {top_k_label} | rg Hit | RR | Prec | Latency | AST Tok | Full Tok | rg Tok | vs Full | vs rg |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for q in report["per_query"]:
         status = "PASS" if q["hit_at_k"] else "MISS"
+        rg_status = "PASS" if q.get("rg_hit_at_k") else "MISS"
         lines.append(
-            f"| `{q['id']}` | `{q['category']}` | {status} | {q['reciprocal_rank']:.2f} | "
+            f"| `{q['id']}` | `{q['category']}` | {status} | {rg_status} | {q['reciprocal_rank']:.2f} | "
             f"{q['chunk_precision']:.2f} | {q['latency_ms']:.1f} ms | {q['ast_tokens']} | "
-            f"{q['baseline_tokens']} | {q['token_savings_pct']:.1f}% |"
+            f"{q['baseline_tokens']} | {q.get('rg_tokens', 0)} | {q['token_savings_pct']:.1f}% | {q.get('rg_savings_pct', 0.0):.1f}% |"
         )
     lines.append("")
     return "\n".join(lines)

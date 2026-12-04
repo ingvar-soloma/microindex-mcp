@@ -22,6 +22,7 @@ def render_anonymized_markdown(report: dict[str, Any], label: str = "Private Pro
     """Render a 100% anonymized Markdown report safe for public sharing."""
     s = report["summary"]
     top_k = int(s.get("top_k", 5))
+    has_rg = "avg_rg_tokens_per_query" in s and "rg_token_savings_pct" in s
     lines = [
         f"# MicroIndex Benchmark Report ({label})",
         "",
@@ -33,26 +34,62 @@ def render_anonymized_markdown(report: dict[str, Any], label: str = "Private Pro
         "",
         "| Metric | Value |",
         "|---|---|",
-        f"| **Hit@{top_k}** | `{s['hit_at_5']:.2f}` ({s['hit_at_5'] * 100:.1f}%) |",
-        f"| **MRR** | `{s['mrr']:.4f}` |",
-        f"| **Avg Chunk Precision** | `{s['avg_chunk_precision']:.2f}` ({s['avg_chunk_precision'] * 100:.1f}%) |",
-        f"| **Latency (Avg / P50 / P95)** | `{s['latency_avg_ms']:.1f} / {s['latency_p50_ms']:.1f} / {s['latency_p95_ms']:.1f} ms` |",
-        f"| **Avg Tokens / Query (MicroIndex)** | `{_fmt_num(s['avg_ast_tokens_per_query'])} tok` |",
-        f"| **Avg Tokens / Query (Baseline)** | `{_fmt_num(s['avg_baseline_tokens_per_query'])} tok` |",
-        f"| **Token Savings vs Baseline** | **`{s['token_savings_pct']:.2f}%`** |",
-        "",
-        "## Anonymized Per-Query Breakdown",
-        "",
-        f"| Query | Category | Hit@{top_k} | RR | Prec | Latency | AST Tok | Base Tok | Saved |",
-        "|---|---|---|---|---|---|---|---|---|",
+        f"| **Hit@{top_k} (MicroIndex)** | `{s['hit_at_5']:.2f}` ({s['hit_at_5'] * 100:.1f}%) |",
     ]
-    for idx, q in enumerate(report["per_query"], start=1):
-        status = "PASS" if q["hit_at_k"] else "MISS"
+    if has_rg:
         lines.append(
-            f"| `Query #{idx}` | `{q['category']}` | {status} | {q['reciprocal_rank']:.2f} | "
-            f"{q['chunk_precision']:.2f} | {q['latency_ms']:.1f} ms | {q['ast_tokens']} | "
-            f"{q['baseline_tokens']} | {q['token_savings_pct']:.1f}% |"
+            f"| **Hit@{top_k} (`rg` + Targeted)** | `{s.get('rg_hit_at_5', 0.0):.2f}` ({s.get('rg_hit_at_5', 0.0) * 100:.1f}%) |"
         )
+    lines.extend(
+        [
+            f"| **MRR** | `{s['mrr']:.4f}` |",
+            f"| **Avg Chunk Precision** | `{s['avg_chunk_precision']:.2f}` ({s['avg_chunk_precision'] * 100:.1f}%) |",
+            f"| **Latency (Avg / P50 / P95)** | `{s['latency_avg_ms']:.1f} / {s['latency_p50_ms']:.1f} / {s['latency_p95_ms']:.1f} ms` |",
+            f"| **Avg Tokens / Query (MicroIndex)** | `{_fmt_num(s['avg_ast_tokens_per_query'])} tok` |",
+            f"| **Avg Tokens / Query (Grep + Full-File)** | `{_fmt_num(s['avg_baseline_tokens_per_query'])} tok` |",
+        ]
+    )
+    if has_rg:
+        lines.extend(
+            [
+                f"| **Avg Tokens / Query (`rg` + Targeted ±30L)** | `{_fmt_num(s['avg_rg_tokens_per_query'])} tok` |",
+                f"| **Token Savings vs Grep + Full-File** | **`{s['token_savings_pct']:.2f}%`** |",
+                f"| **Token Savings vs `rg` + Targeted ±30L** | **`{s['rg_token_savings_pct']:.2f}%`** |",
+            ]
+        )
+    else:
+        lines.append(f"| **Token Savings vs Baseline** | **`{s['token_savings_pct']:.2f}%`** |")
+
+    lines.extend(["", "## Anonymized Per-Query Breakdown", ""])
+    if has_rg:
+        lines.extend(
+            [
+                f"| Query | Category | Hit@{top_k} | `rg` Hit | RR | Prec | Latency | AST Tok | Full Tok | `rg` Tok | vs Full | vs `rg` |",
+                "|---|---|---|---|---|---|---|---|---|---|---|---|",
+            ]
+        )
+        for idx, q in enumerate(report["per_query"], start=1):
+            status = "PASS" if q["hit_at_k"] else "MISS"
+            rg_status = "PASS" if q.get("rg_hit_at_k") else "MISS"
+            lines.append(
+                f"| `Query #{idx}` | `{q['category']}` | {status} | {rg_status} | {q['reciprocal_rank']:.2f} | "
+                f"{q['chunk_precision']:.2f} | {q['latency_ms']:.1f} ms | {q['ast_tokens']} | "
+                f"{q['baseline_tokens']} | {q.get('rg_tokens', 0)} | {q['token_savings_pct']:.1f}% | {q.get('rg_savings_pct', 0.0):.1f}% |"
+            )
+    else:
+        lines.extend(
+            [
+                f"| Query | Category | Hit@{top_k} | RR | Prec | Latency | AST Tok | Base Tok | Saved |",
+                "|---|---|---|---|---|---|---|---|---|",
+            ]
+        )
+        for idx, q in enumerate(report["per_query"], start=1):
+            status = "PASS" if q["hit_at_k"] else "MISS"
+            lines.append(
+                f"| `Query #{idx}` | `{q['category']}` | {status} | {q['reciprocal_rank']:.2f} | "
+                f"{q['chunk_precision']:.2f} | {q['latency_ms']:.1f} ms | {q['ast_tokens']} | "
+                f"{q['baseline_tokens']} | {q['token_savings_pct']:.1f}% |"
+            )
     lines.append("")
     return "\n".join(lines)
 
@@ -66,14 +103,24 @@ def render_social_post(report: dict[str, Any], label: str = "a private productio
         if s["provider"] == "local"
         else f"{s['provider']} / {s['model']}"
     )
+    if "avg_rg_tokens_per_query" in s and "rg_token_savings_pct" in s:
+        savings_line = (
+            f"• Token Savings: {s['rg_token_savings_pct']:.2f}% vs rg + targeted ±30L "
+            f"({_fmt_num(s['avg_ast_tokens_per_query'])} vs {_fmt_num(s['avg_rg_tokens_per_query'])} tok/query) | "
+            f"{s['token_savings_pct']:.2f}% vs full-file read ({_fmt_num(s['avg_baseline_tokens_per_query'])} tok/query)\n"
+        )
+    else:
+        savings_line = (
+            f"• Token Savings: {s['token_savings_pct']:.2f}% "
+            f"({_fmt_num(s['avg_ast_tokens_per_query'])} vs {_fmt_num(s['avg_baseline_tokens_per_query'])} tok/query)\n"
+        )
     return (
         f"Just benchmarked MicroIndex MCP ({s.get('microindex_version', 'v1.0-lite')}) on {label} "
         f"({s['total_files']} files / {s['total_chunks']:,} Tree-sitter AST chunks):\n\n"
-        f"• Token Savings: {s['token_savings_pct']:.2f}% "
-        f"({_fmt_num(s['avg_ast_tokens_per_query'])} vs {_fmt_num(s['avg_baseline_tokens_per_query'])} tok/query)\n"
+        f"{savings_line}"
         f"• Hit@{top_k}: {s['hit_at_5'] * 100:.1f}% | MRR: {s['mrr']:.4f}\n"
         f"• Search Latency: {s['latency_avg_ms']:.1f} ms ({provider_note})\n\n"
-        "Instead of letting AI agents grep + read entire files, give them a 2-tool AST + LanceDB MCP server.\n"
+        "Instead of letting AI agents grep + read files/windows, give them a 2-tool AST + LanceDB MCP server.\n"
         "Repo: https://github.com/ingvar-soloma/microindex-mcp\n"
         "Open Source (MIT) by Ihor Solomianyi (ingvarsoloma.dev)\n"
         "#AI #MCP #TreeSitter #DevTools #OpenSource\n"
@@ -87,22 +134,58 @@ def render_viral_svg_card(report: dict[str, Any], label: str = "Private Producti
     version = html.escape(str(s.get("microindex_version", "v1.0-lite")))
     safe_label = html.escape(label)
     model = html.escape(f"{s['provider']} / {s['model']}")
-    savings_str = f"{s['token_savings_pct']:.1f}%"
+    has_rg = "avg_rg_tokens_per_query" in s and "rg_token_savings_pct" in s
+    savings_str = f"{s['rg_token_savings_pct']:.1f}%" if has_rg else f"{s['token_savings_pct']:.1f}%"
+    hero_subtitle = (
+        f"Token Savings vs rg + Targeted (±30L) • {s['token_savings_pct']:.1f}% vs Full-File Read"
+        if has_rg
+        else "Token Savings vs Grep + Full-File Read"
+    )
     hit_str = f"{s['hit_at_5'] * 100:.0f}%"
     mrr_str = f"{s['mrr']:.2f}"
     lat_str = f"{s['latency_avg_ms']:.1f} ms"
 
     ast_tok = float(s["avg_ast_tokens_per_query"])
     base_tok = max(1.0, float(s["avg_baseline_tokens_per_query"]))
-    ast_bar_w = max(14, min(540, int(round((ast_tok / base_tok) * 540))))
+    rg_tok = float(s.get("avg_rg_tokens_per_query", 0.0))
+    max_tok = max(base_tok, rg_tok, 1.0)
+    base_bar_w = max(14, min(540, int(round((base_tok / max_tok) * 540))))
+    rg_bar_w = max(14, min(540, int(round((rg_tok / max_tok) * 540)))) if has_rg else 0
+    ast_bar_w = max(14, min(540, int(round((ast_tok / max_tok) * 540))))
 
     ast_tok_str = f"{_fmt_num(ast_tok)} tok/query"
     base_tok_str = f"{_fmt_num(base_tok)} tok/query"
+    rg_tok_str = f"{_fmt_num(rg_tok)} tok/query"
     badge_text = f"MICROINDEX MCP • {version}"
     pill_w = max(260, len(badge_text) * 11 + 48)
     pill_cx = 64 + pill_w // 2
     files_str = f"{s['total_files']} files"
     chunks_str = f"{s['total_chunks']:,} AST chunks"
+
+    if has_rg:
+        bars_svg = f"""  <!-- Token Comparison Bars (3-way) -->
+  <rect x="64" y="290" width="1072" height="128" rx="14" fill="#0f172a" fill-opacity="0.85" stroke="#1e293b" stroke-width="1.5"/>
+  <text x="88" y="320" fill="#94a3b8" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="14" font-weight="600">Grep + Full-File</text>
+  <rect x="290" y="307" width="{base_bar_w}" height="14" rx="7" fill="#334155"/>
+  <text x="1104" y="320" text-anchor="end" fill="#94a3b8" font-family="JetBrains Mono,monospace" font-size="14" font-weight="600">{base_tok_str}</text>
+
+  <text x="88" y="358" fill="#fbbf24" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="14" font-weight="600">rg + Targeted (±30L)</text>
+  <rect x="290" y="345" width="{rg_bar_w}" height="14" rx="7" fill="#f59e0b" fill-opacity="0.85"/>
+  <text x="1104" y="358" text-anchor="end" fill="#fbbf24" font-family="JetBrains Mono,monospace" font-size="14" font-weight="600">{rg_tok_str}</text>
+
+  <text x="88" y="396" fill="#34d399" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="14" font-weight="700">MicroIndex (AST + Vec)</text>
+  <rect x="290" y="383" width="{ast_bar_w}" height="14" rx="7" fill="url(#accent)"/>
+  <text x="1104" y="396" text-anchor="end" fill="#34d399" font-family="JetBrains Mono,monospace" font-size="14" font-weight="700">{ast_tok_str}</text>"""
+    else:
+        bars_svg = f"""  <!-- Token Comparison Bars -->
+  <rect x="64" y="302" width="1072" height="106" rx="14" fill="#0f172a" fill-opacity="0.85" stroke="#1e293b" stroke-width="1.5"/>
+  <text x="88" y="336" fill="#cbd5e1" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="15" font-weight="600">Baseline (Grep + Read)</text>
+  <rect x="290" y="321" width="{base_bar_w}" height="18" rx="9" fill="#334155"/>
+  <text x="1104" y="336" text-anchor="end" fill="#94a3b8" font-family="JetBrains Mono,monospace" font-size="14" font-weight="600">{base_tok_str}</text>
+
+  <text x="88" y="382" fill="#34d399" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="15" font-weight="700">MicroIndex (AST + Vec)</text>
+  <rect x="290" y="367" width="{ast_bar_w}" height="18" rx="9" fill="url(#accent)"/>
+  <text x="1104" y="382" text-anchor="end" fill="#34d399" font-family="JetBrains Mono,monospace" font-size="14" font-weight="700">{ast_tok_str}</text>"""
 
     return f"""<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
   <defs>
@@ -129,19 +212,11 @@ def render_viral_svg_card(report: dict[str, Any], label: str = "Private Producti
   <text x="1136" y="72" text-anchor="end" fill="#94a3b8" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="16" font-weight="500">{safe_label}</text>
 
   <!-- Hero Metric -->
-  <text x="64" y="192" fill="url(#accent)" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="108" font-weight="800" letter-spacing="-3">{savings_str}</text>
-  <text x="64" y="236" fill="#f8fafc" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="28" font-weight="700">Token Savings vs Grep + Full-File Read</text>
-  <text x="64" y="268" fill="#94a3b8" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="17">Measured with tiktoken (o200k_base) across {s['num_queries']} developer queries • {model}</text>
+  <text x="64" y="186" fill="url(#accent)" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="104" font-weight="800" letter-spacing="-3">{savings_str}</text>
+  <text x="64" y="228" fill="#f8fafc" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="25" font-weight="700">{hero_subtitle}</text>
+  <text x="64" y="260" fill="#94a3b8" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="17">Measured with tiktoken (o200k_base) across {s['num_queries']} developer queries • {model}</text>
 
-  <!-- Token Comparison Bars -->
-  <rect x="64" y="302" width="1072" height="106" rx="14" fill="#0f172a" fill-opacity="0.85" stroke="#1e293b" stroke-width="1.5"/>
-  <text x="88" y="336" fill="#cbd5e1" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="15" font-weight="600">Baseline (Grep + Read)</text>
-  <rect x="290" y="321" width="540" height="18" rx="9" fill="#334155"/>
-  <text x="1104" y="336" text-anchor="end" fill="#94a3b8" font-family="JetBrains Mono,monospace" font-size="14" font-weight="600">{base_tok_str}</text>
-
-  <text x="88" y="382" fill="#34d399" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="15" font-weight="700">MicroIndex (AST + Vec)</text>
-  <rect x="290" y="367" width="{ast_bar_w}" height="18" rx="9" fill="url(#accent)"/>
-  <text x="1104" y="382" text-anchor="end" fill="#34d399" font-family="JetBrains Mono,monospace" font-size="14" font-weight="700">{ast_tok_str}</text>
+{bars_svg}
 
   <!-- 4 Metric Tiles -->
   <rect x="64" y="436" width="248" height="112" rx="14" fill="#0f172a" fill-opacity="0.9" stroke="#1e293b" stroke-width="1.5"/>

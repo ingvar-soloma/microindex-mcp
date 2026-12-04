@@ -47,48 +47,54 @@ make test
 
 ## Benchmark Results (`examples/polyglot-mini/`)
 
-Measured via `make bench` using `tiktoken` (`o200k_base`) against a realistic **Baseline (Grep + Full-File Read)** agent workflow across 6 queries (`semantic`, `symbol`, `cross_stack`):
+Measured via `make bench` using `tiktoken` (`o200k_base`) against **two baselines** across 6 queries (`semantic`, `symbol`, `cross_stack`):
+1. **Baseline 1 (`Grep + Full-File`):** keyword grep across files, reading every matched file in full.
+2. **Baseline 2 (`rg + Targeted ±30L`):** `rg -n` search output (capped at 50 lines) + reading `±30`-line targeted windows (up to 3 merged slices per file) across the top-5 ranked files.
 
 <!-- BENCHMARK_TABLE_START -->
 `Provider: local (all-MiniLM-L6-v2)` | `Files: 4` | `AST Chunks: 44` | `Queries: 6`
 
 | Metric | Value |
 | --- | --- |
-| **Hit@5** | `1.00` (100.0%) |
+| **Hit@5 (MicroIndex)** | `1.00` (100.0%) |
+| **Hit@5 (`rg` + Targeted)** | `1.00` (100.0%) |
 | **MRR** | `1.0000` |
 | **Avg Chunk Precision** | `0.30` (30.0%) |
-| **Latency (Avg / P50 / P95)** | `9.1 / 8.7 / 9.5 ms` |
+| **Latency (Avg / P50 / P95)** | `10.4 / 10.5 / 10.6 ms` |
 | **Avg Tokens / Query (MicroIndex)** | `691.7 tok` |
-| **Avg Tokens / Query (Baseline)** | `1691.2 tok` |
-| **Total Tokens (MicroIndex vs Baseline)** | `4150 vs 10147 tok` |
-| **Token Savings vs Baseline** | **`59.10%`** |
+| **Avg Tokens / Query (Grep + Full-File)** | `1691.2 tok` |
+| **Avg Tokens / Query (`rg` + Targeted ±30L)** | `1913.3 tok` |
+| **Total Tokens (AST vs Full / `rg`)** | `4150 vs 10147 / 11480 tok` |
+| **Token Savings vs Grep + Full-File** | **`59.10%`** |
+| **Token Savings vs `rg` + Targeted ±30L** | **`63.85%`** |
 
-> *Note: `examples/polyglot-mini` only contains 4 small files (~90 lines each). On larger multi-hundred-file repositories, fixed `top_k=5` AST retrieval typically reaches **90–97% token savings**.*
+> *Note: `examples/polyglot-mini` only contains 4 small files (~90 lines each). On larger multi-hundred-file repositories, fixed `top_k=5` AST retrieval typically reaches **92–99% token savings vs Full-File** and **76–90% vs `rg` + Targeted ±30L**.*
 
 <details>
 <summary>Per-query breakdown</summary>
 
-| Query ID | Category | Hit@5 | RR | Prec | Latency | AST Tok | Base Tok | Saved |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `q1_semantic_webhook` | `semantic` | PASS | 1.00 | 0.40 | 10.7 ms | 386 | 1145 | 66.3% |
-| `q2_semantic_budget` | `semantic` | PASS | 1.00 | 0.40 | 9.5 ms | 882 | 2902 | 69.6% |
-| `q3_symbol_capture` | `symbol` | PASS | 1.00 | 0.20 | 8.2 ms | 462 | 1145 | 59.6% |
-| `q4_symbol_anomaly` | `symbol` | PASS | 1.00 | 0.20 | 9.1 ms | 878 | 1124 | 21.9% |
-| `q5_cross_stack_embeddings` | `cross_stack` | PASS | 1.00 | 0.20 | 8.5 ms | 651 | 1778 | 63.4% |
-| `q6_cross_stack_telemetry` | `cross_stack` | PASS | 1.00 | 0.40 | 8.7 ms | 891 | 2053 | 56.6% |
+| Query ID | Category | Hit@5 | `rg` Hit | RR | Prec | Latency | AST Tok | Full Tok | `rg` Tok | vs Full | vs `rg` |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `q1_semantic_webhook` | `semantic` | PASS | PASS | 1.00 | 0.40 | 10.5 ms | 386 | 1145 | 1132 | 66.3% | 65.9% |
+| `q2_semantic_budget` | `semantic` | PASS | PASS | 1.00 | 0.40 | 10.9 ms | 882 | 2902 | 3063 | 69.6% | 71.2% |
+| `q3_symbol_capture` | `symbol` | PASS | PASS | 1.00 | 0.20 | 10.4 ms | 462 | 1145 | 670 | 59.6% | 31.0% |
+| `q4_symbol_anomaly` | `symbol` | PASS | PASS | 1.00 | 0.20 | 10.5 ms | 878 | 1124 | 898 | 21.9% | 2.2% |
+| `q5_cross_stack_embeddings` | `cross_stack` | PASS | PASS | 1.00 | 0.20 | 9.9 ms | 651 | 1778 | 2940 | 63.4% | 77.9% |
+| `q6_cross_stack_telemetry` | `cross_stack` | PASS | PASS | 1.00 | 0.40 | 10.6 ms | 891 | 2053 | 2777 | 56.6% | 67.9% |
 
 </details>
 <!-- BENCHMARK_TABLE_END -->
 
 ### Real-World Production Case Studies (`v1.0-lite`, Anonymized)
 
-Tested on three private production codebases using 10 developer-style queries each, synthesized from recent git commits (`GEN_PROVIDER=gemini`, `local` `all-MiniLM-L6-v2` embeddings on CPU):
+Tested on three private production codebases (plus `microindex-mcp` itself) using developer-style queries synthesized from recent git commits (`local` `all-MiniLM-L6-v2` embeddings on CPU), comparing **MicroIndex AST+Vector** against both **Grep + Full-File Read** and **`rg -n` + Targeted `±30L` Read**:
 
-| Codebase (Anonymized) | Files / AST Chunks | Hit@5 | MRR | Avg Precision | Avg Latency | Tokens / Query (AST vs Base) | Token Savings |
+| Codebase | Files / AST Chunks | Hit@5 (AST / `rg`) | MRR | Avg Latency | Tokens / Query (AST vs Full / `rg`) | Savings vs Full-File | Savings vs `rg` + Targeted |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| **Monorepo A** *(PHP + Vue 3 + Python)* | `329` / `3,838` | `0.80` (80%) | `0.8000` | `0.14` | `14.7 ms` | `666.5` vs `60,666.7` | **`98.90%`** |
-| **Service B** *(PHP + Event-Driven)* | `92` / `410` | `0.80` (80%) | `0.7500` | `0.34` | `10.6 ms` | `539.5` vs `10,795.9` | **`95.00%`** |
-| **Service C** *(Python / AI Agent)* | `81` / `2,335` | `0.90` (90%) | `0.9000` | `0.30` | `11.7 ms` | `750.1` vs `54,824.9` | **`98.63%`** |
+| **Monorepo A** *(PHP + Vue 3 + Python)* | `329` / `3,811` | `0.80` / `1.00` | `0.8000` | `15.9 ms` | `705.6` vs `60,666.7` / `7,332.3` | **`98.84%`** | **`90.38%`** |
+| **Service B** *(PHP + Event-Driven)* | `92` / `410` | `0.80` / `0.70` | `0.7500` | `11.1 ms` | `539.5` vs `10,795.9` / `3,253.3` | **`95.00%`** | **`83.42%`** |
+| **Service C** *(Python / AI Agent)* | `70` / `1,185` | `0.90` / `0.90` | `0.9000` | `24.6 ms` | `758.8` vs `41,980.0` / `5,610.2` | **`98.19%`** | **`86.47%`** |
+| **`microindex-mcp`** *(Self-Hosted)* | `19` / `274` | `1.00` / `1.00` | `0.9167` | `10.8 ms` | `884.8` vs `11,399.5` / `3,751.4` | **`92.24%`** | **`76.42%`** |
 
 > **Honest `v1.0-lite` Diagnostic (Why `v2.0-hybrid` Exists):**
 > Even with natural developer queries, ~10–20% of commit queries miss top-5 when pure dense `all-MiniLM-L6-v2` embeddings encounter exact `camelCase` identifiers, dot-separated event names (`chat.message.sent`), or split methods that lost their parent class `Scope` header. That empirical ceiling is exactly what **`v2.0-hybrid`** (AST `Scope`/`Calls` passport + LanceDB BM25+Dense RRF) and **`v3.0-contextual`** (System-1 Cross-Encoder reranking) are designed to solve.

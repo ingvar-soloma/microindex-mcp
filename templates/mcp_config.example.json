@@ -16,6 +16,21 @@
       }
     }
   },
+  "centralized_global_mcp_zero_bloat": {
+    "mcpServers": {
+      "MicroIndex": {
+        "command": "/path/to/microindex-mcp/.venv/bin/python",
+        "args": [
+          "-u",
+          "/path/to/microindex-mcp/src/mcp_server.py"
+        ],
+        "env": {
+          "PYTHONUNBUFFERED": "1",
+          "HF_HUB_OFFLINE": "1"
+        }
+      }
+    }
+  },
   "antigravity_multi_project_mcp_config_json": {
     "mcpServers": {
       "MicroIndex-myproject": {

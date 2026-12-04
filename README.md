@@ -159,8 +159,9 @@ Register a stdio MCP server pointing to the shared `microindex-mcp` `.venv` and 
 ```
 
 > **Tip for multiple repositories (avoiding MCP context bloat):**
+> - **Centralized Single Global MCP (Recommended for Antigravity / Global Hosts):** Register **one** `MicroIndex` server without `INDEXER_DATA_DIR` (see `centralized_global_mcp_zero_bloat` in [`templates/mcp_config.example.json`](templates/mcp_config.example.json)), and let your agent pass `project_dir="/path/to/active-repo"` to `search_code` / `get_code_chunk`. If that repo isn't indexed yet, `search_code` automatically instructs the agent to ask you before running `make index` — zero extra tool schemas in your system prompt!
 > - **Project-scoped hosts** (Claude Code `.mcp.json`, Cursor `.cursor/mcp.json`, VS Code `.vscode/mcp.json`) only load the server when that project is open.
-> - **Global-config hosts** (e.g. Antigravity `~/.gemini/antigravity/mcp_config.json`): every registered MCP server adds its tool schemas to the global system context. Reserve dedicated `MicroIndex-<project>` entries for **large monorepos** (or keep one `MicroIndex` entry and swap `INDEXER_DATA_DIR`). For smaller repos, skip adding a global MCP entry and query the local `.lancedb_data` via CLI/Python whenever needed instead:
+> - **Zero-MCP CLI mode** (for tiny repos): skip MCP altogether and query any local `.lancedb_data` via CLI/Python whenever needed:
 >   ```bash
 >   /path/to/microindex-mcp/.venv/bin/python -c "from src.indexer import search_index; print(search_index('/path/to/your-project', 'your query', top_k=5))"
 >   ```

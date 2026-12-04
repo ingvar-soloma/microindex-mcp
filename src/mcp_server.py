@@ -1,4 +1,8 @@
-"""Minimalist FastMCP stdio server exposing search_code and get_code_chunk."""
+"""Minimalist FastMCP stdio server exposing search_code and get_code_chunk.
+
+Supports both single-project mode (via INDEXER_DATA_DIR / --project) and centralized
+multi-project mode (pass `project_dir` to search_code / get_code_chunk).
+"""
 
 from __future__ import annotations
 
@@ -29,64 +33,89 @@ from src.indexer import (
 
 mcp = FastMCP("microindex-mcp")
 
-_STATE: dict[str, Any] = {
+_DEFAULT_CONFIG: dict[str, Path | None] = {
     "project_dir": None,
     "db_dir": None,
-    "table": None,
-    "embedder": None,
 }
+_TABLE_CACHE: dict[Path, Any] = {}
+_EMBEDDER_CACHE: dict[tuple[str, str], EmbeddingProvider] = {}
 
 
 def configure_server(
     project_dir: str | Path | None = None,
     db_dir: str | Path | None = None,
 ) -> None:
-    """Configure target project and LanceDB directory and reset lazy caches."""
+    """Configure default target project and LanceDB directory and reset lazy caches."""
     resolved_project = resolve_project_dir(project_dir)
     resolved_db = resolve_db_dir(resolved_project, db_dir)
-    _STATE["project_dir"] = resolved_project
-    _STATE["db_dir"] = resolved_db
-    _STATE["table"] = None
-    _STATE["embedder"] = None
+    _DEFAULT_CONFIG["project_dir"] = resolved_project
+    _DEFAULT_CONFIG["db_dir"] = resolved_db
+    _TABLE_CACHE.clear()
 
 
-def _ensure_initialized() -> tuple[Path, Any, EmbeddingProvider]:
-    if _STATE["db_dir"] is None:
+def _resolve_target(project_dir: str = "") -> tuple[Path, Path]:
+    if project_dir and project_dir.strip():
+        resolved_project = Path(project_dir).expanduser().resolve()
+        return resolved_project, resolved_project / ".lancedb_data"
+
+    if _DEFAULT_CONFIG["db_dir"] is None or _DEFAULT_CONFIG["project_dir"] is None:
         configure_server()
+    assert _DEFAULT_CONFIG["project_dir"] is not None
+    assert _DEFAULT_CONFIG["db_dir"] is not None
+    return _DEFAULT_CONFIG["project_dir"], _DEFAULT_CONFIG["db_dir"]
 
-    db_dir: Path = _STATE["db_dir"]
-    if _STATE["table"] is None:
+
+def _not_initialized_message(target_project: Path, db_dir: Path) -> str:
+    return (
+        f"MicroIndex is not initialized for '{target_project}' (missing {db_dir}).\n"
+        "Ask the user if they want to index this repository with MicroIndex. "
+        "If confirmed, have them run (or run once without polling):\n"
+        f'  make -C "{_REPO_ROOT}" index TARGET="{target_project}"\n'
+        f"and add `.lancedb_data/` to `{target_project}/.gitignore`."
+    )
+
+
+def _ensure_initialized(project_dir: str = "") -> tuple[Path, Any, EmbeddingProvider]:
+    target_project, db_dir = _resolve_target(project_dir)
+
+    table = _TABLE_CACHE.get(db_dir)
+    if table is None:
         if not db_dir.is_dir():
-            raise FileNotFoundError(
-                f"LanceDB directory not found at {db_dir}. "
-                "Run `microindex-index --project <path>` or `make index TARGET=<path>` first."
-            )
+            raise FileNotFoundError(_not_initialized_message(target_project, db_dir))
         db = lancedb.connect(str(db_dir))
         table = _open_table_or_none(db, TABLE_NAME)
         if table is None:
-            raise FileNotFoundError(
-                f"Table '{TABLE_NAME}' not found in {db_dir}. "
-                "Run `microindex-index --project <path>` or `make index TARGET=<path>` first."
-            )
-        _STATE["table"] = table
+            raise FileNotFoundError(_not_initialized_message(target_project, db_dir))
+        _TABLE_CACHE[db_dir] = table
 
-    if _STATE["embedder"] is None:
-        index_state = _load_state(db_dir / "index_state.json")
-        provider = os.getenv("MICROINDEX_EMBEDDING_PROVIDER") or index_state.get("provider") or "local"
-        model = os.getenv("MICROINDEX_EMBEDDING_MODEL") or index_state.get("model") or None
-        _STATE["embedder"] = create_embedding_provider(provider=provider, model=model)
+    index_state = _load_state(db_dir / "index_state.json")
+    provider = (
+        os.getenv("MICROINDEX_EMBEDDING_PROVIDER")
+        or index_state.get("provider")
+        or "local"
+    )
+    model = (
+        os.getenv("MICROINDEX_EMBEDDING_MODEL")
+        or index_state.get("model")
+        or ""
+    )
+    cache_key = (str(provider), str(model))
+    embedder = _EMBEDDER_CACHE.get(cache_key)
+    if embedder is None:
+        embedder = create_embedding_provider(provider=provider, model=model or None)
+        _EMBEDDER_CACHE[cache_key] = embedder
 
-    return db_dir, _STATE["table"], _STATE["embedder"]
+    return db_dir, table, embedder
 
 
 @mcp.tool()
-def search_code(query: str, top_k: int = 5) -> str:
-    """Semantic AST code search. Always call this before reading files or running grep."""
+def search_code(query: str, top_k: int = 5, project_dir: str = "") -> str:
+    """Semantic AST code search. Pass project_dir when using a centralized MCP across repos."""
     if not query or not query.strip():
         return "Query must not be empty."
 
     try:
-        db_dir, table, embedder = _ensure_initialized()
+        db_dir, table, embedder = _ensure_initialized(project_dir)
         hits = search_index(
             query=query,
             top_k=max(1, min(int(top_k), 25)),
@@ -94,6 +123,8 @@ def search_code(query: str, top_k: int = 5) -> str:
             embedder=embedder,
             table=table,
         )
+    except FileNotFoundError as exc:
+        return str(exc)
     except Exception as exc:
         return f"MicroIndex error: {exc}"
 
@@ -111,19 +142,21 @@ def search_code(query: str, top_k: int = 5) -> str:
 
 
 @mcp.tool()
-def get_code_chunk(file_path: str, node_type: str = "") -> str:
+def get_code_chunk(file_path: str, node_type: str = "", project_dir: str = "") -> str:
     """Retrieve indexed AST chunks for a known file path instead of reading the whole file."""
     if not file_path or not file_path.strip():
         return "file_path must not be empty."
 
     try:
-        db_dir, table, _ = _ensure_initialized()
+        db_dir, table, _ = _ensure_initialized(project_dir)
         chunks = get_file_chunks(
             file_path=file_path,
             node_type=node_type,
             db_dir=db_dir,
             table=table,
         )
+    except FileNotFoundError as exc:
+        return str(exc)
     except Exception as exc:
         return f"MicroIndex error: {exc}"
 
@@ -146,12 +179,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--project",
         default=None,
-        help="Target project directory (default: MICROINDEX_PROJECT_DIR or cwd).",
+        help="Default target project directory (default: MICROINDEX_PROJECT_DIR or cwd).",
     )
     parser.add_argument(
         "--db-dir",
         default=None,
-        help="LanceDB directory (default: INDEXER_DATA_DIR or <project>/.lancedb_data).",
+        help="Default LanceDB directory (default: INDEXER_DATA_DIR or <project>/.lancedb_data).",
     )
     args, _unknown = parser.parse_known_args(argv)
     configure_server(project_dir=args.project, db_dir=args.db_dir)

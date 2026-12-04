@@ -6,8 +6,11 @@ PROVIDER ?= local
 MODEL ?=
 DATA_DIR ?=
 CUDA ?= 0
+OUT ?= benchmarks/queries_custom.json
+COUNT ?= 6
+GEN_PROVIDER ?= offline-template
 
-.PHONY: setup index bench test clean
+.PHONY: setup index bench gen-queries test clean
 
 setup:
 	@if command -v uv >/dev/null 2>&1; then \
@@ -36,6 +39,13 @@ bench:
 	$(PYTHON) -u benchmarks/run_benchmark.py --project $(TARGET) \
 		--queries $(QUERIES) \
 		--provider $(PROVIDER) \
+		$(if $(MODEL),--model $(MODEL),)
+
+gen-queries:
+	$(PYTHON) -u benchmarks/generate_queries.py --project $(TARGET) \
+		--count $(COUNT) \
+		--out $(OUT) \
+		--provider $(GEN_PROVIDER) \
 		$(if $(MODEL),--model $(MODEL),)
 
 test:

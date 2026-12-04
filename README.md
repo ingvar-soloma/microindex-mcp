@@ -138,6 +138,20 @@ Register a stdio MCP server pointing to the shared `microindex-mcp` `.venv` and 
 
 > **Tip for multiple repositories:** In global configs (e.g. Antigravity `~/.gemini/antigravity/mcp_config.json`), register one entry per repo (`MicroIndex-backend`, `MicroIndex-frontend`) with each entry pointing `INDEXER_DATA_DIR` to that repo's `.lancedb_data`.
 
+### 3. Benchmark Your Own Repository (Auto-Generated from Git History)
+Want to measure Hit@5 and token savings on your own codebase in 60 seconds? `benchmarks/generate_queries.py` samples random non-merge commits and builds a query suite compatible with `make bench`:
+
+```bash
+# 100% local deterministic mode (default — zero code leaves your machine)
+make gen-queries TARGET=/path/to/your-project COUNT=6
+make bench TARGET=/path/to/your-project QUERIES=benchmarks/queries_custom.json
+
+# Or synthesize natural-language queries with a local Ollama model:
+make gen-queries TARGET=/path/to/your-project GEN_PROVIDER=ollama MODEL=llama3.1:8b
+```
+
+> **Privacy Warning:** Using cloud LLM providers (`GEN_PROVIDER=openai` or `GEN_PROVIDER=gemini`) sends sampled commit messages and diff snippets to that external API (an interactive confirmation prompt is shown before any request). For private/NDA repositories, use `offline-template` (default) or `ollama`.
+
 ---
 
 ## AI & Embedding Providers

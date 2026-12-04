@@ -17,8 +17,9 @@ dist/
 build/
 .pytest_cache/
 
-# Cloned OSS benchmark targets
+# Cloned OSS benchmark targets & generated custom queries
 benchmarks/oss_targets/
+benchmarks/queries_custom.json
 
 # OS / IDE noise
 .DS_Store

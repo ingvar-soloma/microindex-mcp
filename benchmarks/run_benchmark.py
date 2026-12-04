@@ -6,6 +6,7 @@ import argparse
 import json
 import math
 import re
+import subprocess
 import sys
 import time
 from datetime import datetime, timezone
@@ -20,6 +21,7 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
+from src import __version__ as _MICROINDEX_PKG_VERSION
 from src.embeddings import create_embedding_provider
 from src.indexer import (
     TABLE_NAME,
@@ -52,6 +54,29 @@ _STOPWORDS = {
     "file",
     "files",
 }
+
+
+def _get_git_ref(repo_dir: Path) -> str:
+    """Return exact git tag if present, otherwise short commit SHA, or 'nogit'."""
+    if not (repo_dir / ".git").exists():
+        return "nogit"
+    for args in (["describe", "--tags", "--exact-match"], ["rev-parse", "--short", "HEAD"]):
+        proc = subprocess.run(
+            ["git", "-C", str(repo_dir), *args],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            return proc.stdout.strip()
+    return "nogit"
+
+
+def _get_microindex_version() -> str:
+    ref = _get_git_ref(_REPO_ROOT)
+    if ref == "nogit":
+        return f"v{_MICROINDEX_PKG_VERSION}"
+    return ref
 
 
 def _percentile(sorted_values: list[float], pct: float) -> float:
@@ -233,6 +258,8 @@ def run_benchmark(
     )
 
     summary = {
+        "microindex_version": _get_microindex_version(),
+        "target_git_ref": _get_git_ref(resolved_project),
         "project_dir": str(resolved_project),
         "provider": embedder.provider_name,
         "model": embedder.model_name,
@@ -337,6 +364,7 @@ def _render_markdown_report(report: dict[str, Any]) -> str:
         f"# MicroIndex Benchmark Report (`{project_name}`)",
         "",
         f"- **Generated:** `{datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC')}`",
+        f"- **MicroIndex Version:** `{s.get('microindex_version', 'unknown')}` | **Target Ref:** `{s.get('target_git_ref', 'nogit')}`",
         f"- **Provider / Model:** `{s['provider']}` (`{s['model']}`)",
         f"- **Files / AST Chunks / Queries:** `{s['total_files']}` files | `{s['total_chunks']}` chunks | `{s['num_queries']}` queries",
         "",
@@ -370,12 +398,19 @@ def _render_markdown_report(report: dict[str, Any]) -> str:
 
 
 def save_report_files(report: dict[str, Any], report_dir: str | Path) -> tuple[Path, Path]:
-    """Save timestamped Markdown and JSON benchmark reports into report_dir."""
-    out_dir = Path(report_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    project_name = re.sub(r"[^A-Za-z0-9_.-]+", "_", Path(report["summary"]["project_dir"]).name)
+    """Save reports grouped by <project>/<microindex_version>/<provider>__<model>_<timestamp>."""
+    s = report["summary"]
+    safe = lambda val: re.sub(r"[^A-Za-z0-9_.-]+", "_", str(val)).strip("_") or "unknown"
+
+    project_slug = safe(Path(s["project_dir"]).name)
+    version_slug = safe(s.get("microindex_version", "unknown"))
+    provider_slug = safe(s["provider"])
+    model_slug = safe(s["model"])
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    stem = f"{project_name}_{stamp}"
+
+    out_dir = Path(report_dir) / project_slug / version_slug
+    out_dir.mkdir(parents=True, exist_ok=True)
+    stem = f"{provider_slug}__{model_slug}_{stamp}"
 
     md_path = out_dir / f"{stem}.md"
     json_path = out_dir / f"{stem}.json"

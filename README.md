@@ -98,21 +98,17 @@ Measured via `make bench` using `tiktoken` (`o200k_base`) against a realistic **
 </details>
 <!-- BENCHMARK_TABLE_END -->
 
-### Real-World Production Monorepo Case Study (Anonymized)
-Tested on a private polyglot production monorepo (**329 source files**, **3,838 AST chunks**, PHP + Vue 3 + Python) using 10 queries auto-generated from recent git commits (`offline-template` mode, `local` `all-MiniLM-L6-v2` on CPU):
+### Real-World Production Case Studies (`v1.0-lite`, Anonymized)
 
-| Metric | Value |
-|---|---|
-| **Hit@5** | `0.90` (90.0%) |
-| **MRR** | `0.5983` |
-| **Avg Chunk Precision** | `0.14` (14.0%) |
-| **Latency (Avg / P50 / P95)** | `15.6 / 15.0 / 17.3 ms` |
-| **Avg Tokens / Query (MicroIndex)** | `804.9 tok` |
-| **Avg Tokens / Query (Baseline)** | `258,255.6 tok` |
-| **Total Tokens (MicroIndex vs Baseline)** | `8,049 vs 2,582,556 tok` |
-| **Token Savings vs Baseline** | **`99.69%`** |
+Tested on two private production codebases using 10 queries each, auto-generated from recent git commits (`offline-template` mode, `local` `all-MiniLM-L6-v2` on CPU):
 
-> *Why this matters:* `v1.0-lite` keeps context fixed at ~`805 tok/query` with `15.6 ms` latency and `90% Hit@5` across 3,838 chunks, while `MRR = 0.5983` and `Precision = 0.14` empirically show why **`v2.0-hybrid`** (BM25 + RRF) and **`v3.0-contextual`** (Cross-Encoder reranking) are next on the roadmap.
+| Codebase (Anonymized) | Files / AST Chunks | Hit@5 | MRR | Avg Precision | Avg Latency | Tokens / Query (AST vs Base) | Token Savings |
+|---|---|---|---|---|---|---|---|
+| **Monorepo A** *(PHP + Vue 3 + Python)* | `329` / `3,838` | `0.90` (90%) | `0.5983` | `0.14` | `15.6 ms` | `804.9` vs `258,255.6` | **`99.69%`** |
+| **Service B** *(PHP + Event-Driven)* | `92` / `410` | `0.60` (60%) | `0.5200` | `0.20` | `11.9 ms` | `466.5` vs `28,924.0` | **`98.39%`** |
+
+> **Honest `v1.0-lite` Diagnostic (Why `v2.0-hybrid` Exists):**
+> On **Service B**, 4 of 10 commit queries missed top-5 because pure dense `all-MiniLM-L6-v2` embeddings struggle with exact `camelCase` identifiers (`editMessageCaption`, `isCaptionEdit`, `AMQPQueue`) or dot-separated event names (`chat.message.sent`), and split methods lose their parent class `Scope` header. That empirical ceiling is exactly what **`v2.0-hybrid`** (AST `Scope`/`Calls` passport + LanceDB BM25+Dense RRF) and **`v3.0-contextual`** (System-1 Cross-Encoder reranking) are designed to solve.
 
 ---
 

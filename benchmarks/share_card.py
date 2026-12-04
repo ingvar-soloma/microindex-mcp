@@ -86,7 +86,7 @@ def render_viral_svg_card(report: dict[str, Any], label: str = "Private Producti
 
     ast_tok = float(s["avg_ast_tokens_per_query"])
     base_tok = max(1.0, float(s["avg_baseline_tokens_per_query"]))
-    ast_bar_w = max(14, min(680, int(round((ast_tok / base_tok) * 680))))
+    ast_bar_w = max(14, min(540, int(round((ast_tok / base_tok) * 540))))
 
     ast_tok_str = f"{_fmt_num(ast_tok)} tok/query"
     base_tok_str = f"{_fmt_num(base_tok)} tok/query"
@@ -128,12 +128,12 @@ def render_viral_svg_card(report: dict[str, Any], label: str = "Private Producti
   <!-- Token Comparison Bars -->
   <rect x="64" y="302" width="1072" height="106" rx="14" fill="#0f172a" fill-opacity="0.85" stroke="#1e293b" stroke-width="1.5"/>
   <text x="88" y="336" fill="#cbd5e1" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="15" font-weight="600">Baseline (Grep + Read)</text>
-  <rect x="290" y="321" width="680" height="18" rx="9" fill="#334155"/>
-  <text x="988" y="336" fill="#94a3b8" font-family="JetBrains Mono,monospace" font-size="15" font-weight="600">{base_tok_str}</text>
+  <rect x="290" y="321" width="540" height="18" rx="9" fill="#334155"/>
+  <text x="1104" y="336" text-anchor="end" fill="#94a3b8" font-family="JetBrains Mono,monospace" font-size="14" font-weight="600">{base_tok_str}</text>
 
   <text x="88" y="382" fill="#34d399" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="15" font-weight="700">MicroIndex (AST + Vec)</text>
   <rect x="290" y="367" width="{ast_bar_w}" height="18" rx="9" fill="url(#accent)"/>
-  <text x="988" y="382" fill="#34d399" font-family="JetBrains Mono,monospace" font-size="15" font-weight="700">{ast_tok_str}</text>
+  <text x="1104" y="382" text-anchor="end" fill="#34d399" font-family="JetBrains Mono,monospace" font-size="14" font-weight="700">{ast_tok_str}</text>
 
   <!-- 4 Metric Tiles -->
   <rect x="64" y="436" width="248" height="112" rx="14" fill="#0f172a" fill-opacity="0.9" stroke="#1e293b" stroke-width="1.5"/>

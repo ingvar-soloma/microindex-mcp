@@ -67,6 +67,7 @@ def render_social_post(report: dict[str, Any], label: str = "a private productio
         f"• Hit@5: {s['hit_at_5'] * 100:.1f}% | MRR: {s['mrr']:.4f}\n"
         f"• Search Latency: {s['latency_avg_ms']:.1f} ms (100% local {s['model']} on CPU)\n\n"
         "Instead of letting AI agents grep + read entire files, give them a 2-tool AST + LanceDB MCP server.\n"
+        "Repo: https://github.com/ingvar-soloma/microindex-mcp\n"
         "Open Source (MIT) by Ihor Solomianyi (ingvarsoloma.dev)\n"
         "#AI #MCP #TreeSitter #DevTools #OpenSource\n"
     )
@@ -154,7 +155,7 @@ def render_viral_svg_card(report: dict[str, Any], label: str = "Private Producti
   <text x="910" y="532" fill="#94a3b8" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="15" font-weight="600">{chunks_str}</text>
 
   <!-- Footer -->
-  <text x="64" y="592" fill="#64748b" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="15">Tree-sitter AST + LanceDB • Zero Cloud Lock-in • MIT Open Source</text>
+  <text x="64" y="592" fill="#94a3b8" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="15" font-weight="500">github.com/ingvar-soloma/microindex-mcp • MIT Open Source</text>
   <text x="1136" y="592" text-anchor="end" fill="#94a3b8" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="15" font-weight="600">Ihor Solomianyi • ingvarsoloma.dev</text>
 </svg>
 """

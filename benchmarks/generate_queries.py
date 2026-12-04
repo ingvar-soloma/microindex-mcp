@@ -31,6 +31,13 @@ from src.languages.registry import get_supported_extensions
 _CLOUD_PROVIDERS = {"openai", "gemini"}
 
 
+def _color(text: str, code: str, *, stream: Any = None) -> str:
+    target = stream or sys.stdout
+    if os.getenv("NO_COLOR") or not hasattr(target, "isatty") or not target.isatty():
+        return text
+    return f"\033[{code}m{text}\033[0m"
+
+
 def _run_git(project_dir: Path, args: list[str]) -> str:
     proc = subprocess.run(
         ["git", "-C", str(project_dir), *args],
@@ -49,13 +56,13 @@ def _confirm_external_code_access(provider: str, project_dir: Path, auto_yes: bo
         return True
 
     print(
-        "\n" + "=" * 72 + "\n"
-        f"PRIVACY WARNING: Provider '{provider}' will send commit messages and\n"
-        f"code diff snippets from '{project_dir}' to an external LLM API.\n"
+        _color("\n" + "=" * 72, "33", stream=sys.stderr) + "\n"
+        + _color(f"PRIVACY WARNING: Provider '{provider}' will send commit messages and", "33;1", stream=sys.stderr) + "\n"
+        + _color(f"code diff snippets from '{project_dir}' to an external LLM API.", "33", stream=sys.stderr) + "\n"
         "If this repository is private or NDA-protected, abort and use:\n"
         "  --provider ollama            (100% local LLM)\n"
         "  --provider offline-template  (zero LLM, deterministic)\n"
-        + "=" * 72,
+        + _color("=" * 72, "33", stream=sys.stderr),
         file=sys.stderr,
     )
     if auto_yes:
@@ -203,6 +210,9 @@ def _call_llm_for_query(
             {"model": chosen_model, "prompt": prompt, "stream": False, "format": "json"},
         )
         raw_text = resp["response"]
+        in_tok = int(resp.get("prompt_eval_count", 0) or 0)
+        out_tok = int(resp.get("eval_count", 0) or 0)
+        usage = {"input_tokens": in_tok, "output_tokens": out_tok, "total_tokens": in_tok + out_tok}
     elif provider == "openai":
         api_key = os.getenv("OPENAI_API_KEY", "")
         base_url = (os.getenv("OPENAI_BASE_URL") or "https://api.openai.com/v1").rstrip("/")
@@ -221,6 +231,11 @@ def _call_llm_for_query(
             headers=headers,
         )
         raw_text = resp["choices"][0]["message"]["content"]
+        raw_usage = resp.get("usage", {})
+        in_tok = int(raw_usage.get("prompt_tokens", 0) or 0)
+        out_tok = int(raw_usage.get("completion_tokens", 0) or 0)
+        tot_tok = int(raw_usage.get("total_tokens", in_tok + out_tok) or 0)
+        usage = {"input_tokens": in_tok, "output_tokens": out_tok, "total_tokens": tot_tok}
     elif provider == "gemini":
         api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY", "")
         if not api_key:
@@ -238,6 +253,11 @@ def _call_llm_for_query(
             },
         )
         raw_text = resp["candidates"][0]["content"]["parts"][0]["text"]
+        meta = resp.get("usageMetadata", {})
+        in_tok = int(meta.get("promptTokenCount", 0) or 0)
+        out_tok = int(meta.get("candidatesTokenCount", 0) or 0)
+        tot_tok = int(meta.get("totalTokenCount", in_tok + out_tok) or 0)
+        usage = {"input_tokens": in_tok, "output_tokens": out_tok, "total_tokens": tot_tok}
     else:
         raise ValueError(f"Unsupported generator provider: {provider}")
 
@@ -246,6 +266,7 @@ def _call_llm_for_query(
         "query": str(parsed["query"]).strip(),
         "expected_terms": [str(t) for t in parsed.get("expected_terms", [])][:4],
         "grep_keywords": [str(k) for k in parsed.get("grep_keywords", [])][:4],
+        "usage": usage,
     }
 
 
@@ -298,12 +319,13 @@ def main(argv: list[str] | None = None) -> int:
             _generate_offline_query(idx, commit, _get_commit_diff(project_dir, commit["sha"], commit["files"]))
             for idx, commit in enumerate(commits, start=1)
         ]
+        total_usage = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
     else:
-        def _process_commit(idx_commit: tuple[int, dict[str, Any]]) -> tuple[int, dict[str, Any]]:
+        def _process_commit(idx_commit: tuple[int, dict[str, Any]]) -> tuple[int, dict[str, Any], dict[str, int]]:
             idx, commit = idx_commit
             diff_text = _get_commit_diff(project_dir, commit["sha"], commit["files"])
             llm_data = _call_llm_for_query(args.provider, args.model, commit, diff_text)
-            return idx, {
+            item = {
                 "id": f"commit_{idx}_{commit['sha'][:7]}",
                 "category": "commit_history",
                 "source_commit": commit["sha"][:7],
@@ -312,17 +334,28 @@ def main(argv: list[str] | None = None) -> int:
                 "expected_terms": llm_data["expected_terms"],
                 "grep_keywords": llm_data["grep_keywords"],
             }
+            return idx, item, llm_data["usage"]
 
         results_by_idx: dict[int, dict[str, Any]] = {}
+        total_usage = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
         with ThreadPoolExecutor(max_workers=4) as pool:
             futures = [pool.submit(_process_commit, (idx, commit)) for idx, commit in enumerate(commits, start=1)]
             completed = 0
             for fut in as_completed(futures):
-                idx, item = fut.result()
+                idx, item, usage = fut.result()
                 results_by_idx[idx] = item
+                total_usage["input_tokens"] += usage["input_tokens"]
+                total_usage["output_tokens"] += usage["output_tokens"]
+                total_usage["total_tokens"] += usage["total_tokens"]
                 completed += 1
+                tok_badge = _color(
+                    f"{usage['input_tokens']} in + {usage['output_tokens']} out = {usage['total_tokens']} tok",
+                    "36",
+                    stream=sys.stderr,
+                )
+                done_badge = _color(f"{completed}/{total} ready ({item['source_commit']})", "32", stream=sys.stderr)
                 print(
-                    f"[gen-queries] {completed}/{total} ready ({item['source_commit']})",
+                    f"[gen-queries] {done_badge} | {tok_badge}",
                     file=sys.stderr,
                     flush=True,
                 )
@@ -335,7 +368,16 @@ def main(argv: list[str] | None = None) -> int:
         out_path = Path("benchmarks") / f"queries_{repo_slug}.json"
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(generated, indent=2), encoding="utf-8")
-    print(f"Generated {len(generated)} benchmark queries -> {out_path}")
+    print(_color(f"Generated {len(generated)} benchmark queries -> {out_path}", "32;1"))
+    if total_usage["total_tokens"] > 0:
+        print(
+            _color(
+                f"LLM generation tokens ({args.provider}): "
+                f"{total_usage['input_tokens']:,} in + {total_usage['output_tokens']:,} out = "
+                f"{total_usage['total_tokens']:,} total tok",
+                "36;1",
+            )
+        )
     print(
         f"Run benchmark with:\n  make bench TARGET={project_dir} QUERIES={out_path}"
     )

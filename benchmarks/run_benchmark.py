@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import re
 import subprocess
 import sys
@@ -283,28 +284,46 @@ def run_benchmark(
     return {"summary": summary, "per_query": per_query}
 
 
-def _render_ascii_table(headers: list[str], rows: list[list[str]]) -> str:
+def _color(text: str, code: str) -> str:
+    if os.getenv("NO_COLOR") or not sys.stdout.isatty():
+        return text
+    return f"\033[{code}m{text}\033[0m"
+
+
+def _render_ascii_table(
+    headers: list[str],
+    rows: list[list[str]],
+    cell_colors: dict[tuple[int, int], str] | None = None,
+) -> str:
     widths = [len(h) for h in headers]
     for row in rows:
         for i, cell in enumerate(row):
             widths[i] = max(widths[i], len(cell))
 
     sep = "+-" + "-+-".join("-" * w for w in widths) + "-+"
-    header_line = "| " + " | ".join(h.ljust(widths[i]) for i, h in enumerate(headers)) + " |"
+    header_line = "| " + " | ".join(_color(h.ljust(widths[i]), "1;36") for i, h in enumerate(headers)) + " |"
     lines = [sep, header_line, sep]
-    for row in rows:
-        lines.append("| " + " | ".join(cell.ljust(widths[i]) for i, cell in enumerate(row)) + " |")
+    for r_idx, row in enumerate(rows):
+        formatted_cells: list[str] = []
+        for c_idx, cell in enumerate(row):
+            padded = cell.ljust(widths[c_idx])
+            color_code = cell_colors.get((r_idx, c_idx)) if cell_colors else None
+            formatted_cells.append(_color(padded, color_code) if color_code else padded)
+        lines.append("| " + " | ".join(formatted_cells) + " |")
     lines.append(sep)
     return "\n".join(lines)
 
 
 def print_report(report: dict[str, Any]) -> None:
     s = report["summary"]
-    print(f"\nMicroIndex Benchmark Report ({Path(s['project_dir']).name})")
+    print(_color(f"\nMicroIndex Benchmark Report ({Path(s['project_dir']).name})", "1;36"))
     print(
         f"Provider: {s['provider']} ({s['model']}) | Files: {s['total_files']} | "
         f"AST Chunks: {s['total_chunks']} | Queries: {s['num_queries']}\n"
     )
+
+    hit_color = "1;32" if s["hit_at_5"] >= 0.80 else ("1;33" if s["hit_at_5"] >= 0.60 else "1;31")
+    sav_color = "1;32" if s["token_savings_pct"] >= 80.0 else ("1;33" if s["token_savings_pct"] >= 50.0 else "1;31")
 
     summary_rows = [
         ["Hit@5", f"{s['hit_at_5']:.2f} ({s['hit_at_5'] * 100:.1f}%)"],
@@ -322,23 +341,28 @@ def print_report(report: dict[str, Any]) -> None:
         ],
         ["Token Savings vs Baseline", f"{s['token_savings_pct']:.2f}%"],
     ]
-    print(_render_ascii_table(["Metric", "Value"], summary_rows))
+    print(_render_ascii_table(["Metric", "Value"], summary_rows, cell_colors={(0, 1): hit_color, (7, 1): sav_color}))
 
-    print("\nPer-Query Breakdown:\n")
-    query_rows = [
-        [
-            q["id"],
-            q["category"],
-            "PASS" if q["hit_at_k"] else "MISS",
-            f"{q['reciprocal_rank']:.2f}",
-            f"{q['chunk_precision']:.2f}",
-            f"{q['latency_ms']:.1f} ms",
-            str(q["ast_tokens"]),
-            str(q["baseline_tokens"]),
-            f"{q['token_savings_pct']:.1f}%",
-        ]
-        for q in report["per_query"]
-    ]
+    print(_color("\nPer-Query Breakdown:\n", "1;36"))
+    query_rows: list[list[str]] = []
+    query_colors: dict[tuple[int, int], str] = {}
+    for r_idx, q in enumerate(report["per_query"]):
+        status = "PASS" if q["hit_at_k"] else "MISS"
+        query_colors[(r_idx, 2)] = "1;32" if q["hit_at_k"] else "1;31"
+        query_colors[(r_idx, 8)] = "32" if q["token_savings_pct"] >= 80.0 else ("33" if q["token_savings_pct"] >= 50.0 else "31")
+        query_rows.append(
+            [
+                q["id"],
+                q["category"],
+                status,
+                f"{q['reciprocal_rank']:.2f}",
+                f"{q['chunk_precision']:.2f}",
+                f"{q['latency_ms']:.1f} ms",
+                str(q["ast_tokens"]),
+                str(q["baseline_tokens"]),
+                f"{q['token_savings_pct']:.1f}%",
+            ]
+        )
     print(
         _render_ascii_table(
             [
@@ -353,6 +377,7 @@ def print_report(report: dict[str, Any]) -> None:
                 "Saved",
             ],
             query_rows,
+            cell_colors=query_colors,
         )
     )
 

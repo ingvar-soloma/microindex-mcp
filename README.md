@@ -4,6 +4,8 @@
 
 Stop letting coding agents burn 10,000+ tokens grepping and reading entire files just to find one method. **MicroIndex** parses your codebase with **Tree-sitter ASTs**, embeds compact structural chunks locally into **LanceDB**, and pairs a **2-tool FastMCP server** (`search_code`, `get_code_chunk`) with **Agentic Governance rules**.
 
+![MicroIndex Benchmark Terminal Output](docs/assets/benchmark-terminal.jpg)
+
 ```mermaid
 graph LR
     Agent["AI IDE / CLI Agent<br/>(Claude Code, Cursor, Antigravity)"] -->|MCP stdio + PYTHONUNBUFFERED=1| Server["src/mcp_server.py<br/>(FastMCP: search_code, get_code_chunk)"]
@@ -110,13 +112,6 @@ Tested on three private production codebases using 10 developer-style queries ea
 
 > **Honest `v1.0-lite` Diagnostic (Why `v2.0-hybrid` Exists):**
 > Even with natural developer queries, ~10–20% of commit queries miss top-5 when pure dense `all-MiniLM-L6-v2` embeddings encounter exact `camelCase` identifiers, dot-separated event names (`chat.message.sent`), or split methods that lost their parent class `Scope` header. That empirical ceiling is exactly what **`v2.0-hybrid`** (AST `Scope`/`Calls` passport + LanceDB BM25+Dense RRF) and **`v3.0-contextual`** (System-1 Cross-Encoder reranking) are designed to solve.
-
-<details>
-<summary>Sample terminal output (<code>make bench-repo</code>)</summary>
-
-![MicroIndex Benchmark Terminal Output](docs/assets/benchmark-terminal.jpg)
-
-</details>
 
 ---
 

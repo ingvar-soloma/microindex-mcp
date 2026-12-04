@@ -18,6 +18,7 @@ import subprocess
 import sys
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any
 
@@ -284,25 +285,48 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     commits = _sample_commits(project_dir, count=max(1, args.count), seed=args.seed)
-    generated: list[dict[str, Any]] = []
+    total = len(commits)
+    print(
+        f"[gen-queries] Sampled {total} commits from {project_dir.name}; "
+        f"synthesizing queries via '{args.provider}'...",
+        file=sys.stderr,
+        flush=True,
+    )
 
-    for idx, commit in enumerate(commits, start=1):
-        diff_text = _get_commit_diff(project_dir, commit["sha"], commit["files"])
-        if args.provider == "offline-template":
-            generated.append(_generate_offline_query(idx, commit, diff_text))
-        else:
+    if args.provider == "offline-template":
+        generated = [
+            _generate_offline_query(idx, commit, _get_commit_diff(project_dir, commit["sha"], commit["files"]))
+            for idx, commit in enumerate(commits, start=1)
+        ]
+    else:
+        def _process_commit(idx_commit: tuple[int, dict[str, Any]]) -> tuple[int, dict[str, Any]]:
+            idx, commit = idx_commit
+            diff_text = _get_commit_diff(project_dir, commit["sha"], commit["files"])
             llm_data = _call_llm_for_query(args.provider, args.model, commit, diff_text)
-            generated.append(
-                {
-                    "id": f"commit_{idx}_{commit['sha'][:7]}",
-                    "category": "commit_history",
-                    "source_commit": commit["sha"][:7],
-                    "query": llm_data["query"],
-                    "expected_files": commit["files"],
-                    "expected_terms": llm_data["expected_terms"],
-                    "grep_keywords": llm_data["grep_keywords"],
-                }
-            )
+            return idx, {
+                "id": f"commit_{idx}_{commit['sha'][:7]}",
+                "category": "commit_history",
+                "source_commit": commit["sha"][:7],
+                "query": llm_data["query"],
+                "expected_files": commit["files"],
+                "expected_terms": llm_data["expected_terms"],
+                "grep_keywords": llm_data["grep_keywords"],
+            }
+
+        results_by_idx: dict[int, dict[str, Any]] = {}
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            futures = [pool.submit(_process_commit, (idx, commit)) for idx, commit in enumerate(commits, start=1)]
+            completed = 0
+            for fut in as_completed(futures):
+                idx, item = fut.result()
+                results_by_idx[idx] = item
+                completed += 1
+                print(
+                    f"[gen-queries] {completed}/{total} ready ({item['source_commit']})",
+                    file=sys.stderr,
+                    flush=True,
+                )
+        generated = [results_by_idx[idx] for idx in sorted(results_by_idx)]
 
     if args.out:
         out_path = Path(args.out)

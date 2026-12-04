@@ -100,15 +100,16 @@ Measured via `make bench` using `tiktoken` (`o200k_base`) against a realistic **
 
 ### Real-World Production Case Studies (`v1.0-lite`, Anonymized)
 
-Tested on two private production codebases using 10 queries each, auto-generated from recent git commits (`offline-template` mode, `local` `all-MiniLM-L6-v2` on CPU):
+Tested on three private production codebases using 10 developer-style queries each, synthesized from recent git commits (`GEN_PROVIDER=gemini`, `local` `all-MiniLM-L6-v2` embeddings on CPU):
 
 | Codebase (Anonymized) | Files / AST Chunks | Hit@5 | MRR | Avg Precision | Avg Latency | Tokens / Query (AST vs Base) | Token Savings |
 |---|---|---|---|---|---|---|---|
-| **Monorepo A** *(PHP + Vue 3 + Python)* | `329` / `3,838` | `0.90` (90%) | `0.5983` | `0.14` | `15.6 ms` | `804.9` vs `258,255.6` | **`99.69%`** |
-| **Service B** *(PHP + Event-Driven)* | `92` / `410` | `0.60` (60%) | `0.5200` | `0.20` | `11.9 ms` | `466.5` vs `28,924.0` | **`98.39%`** |
+| **Monorepo A** *(PHP + Vue 3 + Python)* | `329` / `3,838` | `0.80` (80%) | `0.8000` | `0.14` | `14.7 ms` | `666.5` vs `60,666.7` | **`98.90%`** |
+| **Service B** *(PHP + Event-Driven)* | `92` / `410` | `0.80` (80%) | `0.7500` | `0.34` | `10.6 ms` | `539.5` vs `10,795.9` | **`95.00%`** |
+| **Service C** *(Python / AI Agent)* | `81` / `2,335` | `0.90` (90%) | `0.9000` | `0.30` | `11.7 ms` | `750.1` vs `54,824.9` | **`98.63%`** |
 
 > **Honest `v1.0-lite` Diagnostic (Why `v2.0-hybrid` Exists):**
-> On **Service B**, 4 of 10 commit queries missed top-5 because pure dense `all-MiniLM-L6-v2` embeddings struggle with exact `camelCase` identifiers (`editMessageCaption`, `isCaptionEdit`, `AMQPQueue`) or dot-separated event names (`chat.message.sent`), and split methods lose their parent class `Scope` header. That empirical ceiling is exactly what **`v2.0-hybrid`** (AST `Scope`/`Calls` passport + LanceDB BM25+Dense RRF) and **`v3.0-contextual`** (System-1 Cross-Encoder reranking) are designed to solve.
+> Even with natural developer queries, ~10–20% of commit queries miss top-5 when pure dense `all-MiniLM-L6-v2` embeddings encounter exact `camelCase` identifiers, dot-separated event names (`chat.message.sent`), or split methods that lost their parent class `Scope` header. That empirical ceiling is exactly what **`v2.0-hybrid`** (AST `Scope`/`Calls` passport + LanceDB BM25+Dense RRF) and **`v3.0-contextual`** (System-1 Cross-Encoder reranking) are designed to solve.
 
 ---
 

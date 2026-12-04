@@ -94,7 +94,7 @@
     },
     "gemini": {
       "MICROINDEX_EMBEDDING_PROVIDER": "gemini",
-      "MICROINDEX_EMBEDDING_MODEL": "text-embedding-004",
+      "MICROINDEX_EMBEDDING_MODEL": "gemini-embedding-2",
       "GEMINI_API_KEY": "AIza..."
     }
   }

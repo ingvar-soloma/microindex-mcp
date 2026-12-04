@@ -21,6 +21,7 @@ def _fmt_num(val: float | int) -> str:
 def render_anonymized_markdown(report: dict[str, Any], label: str = "Private Production Codebase") -> str:
     """Render a 100% anonymized Markdown report safe for public sharing."""
     s = report["summary"]
+    top_k = int(s.get("top_k", 5))
     lines = [
         f"# MicroIndex Benchmark Report ({label})",
         "",
@@ -32,7 +33,7 @@ def render_anonymized_markdown(report: dict[str, Any], label: str = "Private Pro
         "",
         "| Metric | Value |",
         "|---|---|",
-        f"| **Hit@5** | `{s['hit_at_5']:.2f}` ({s['hit_at_5'] * 100:.1f}%) |",
+        f"| **Hit@{top_k}** | `{s['hit_at_5']:.2f}` ({s['hit_at_5'] * 100:.1f}%) |",
         f"| **MRR** | `{s['mrr']:.4f}` |",
         f"| **Avg Chunk Precision** | `{s['avg_chunk_precision']:.2f}` ({s['avg_chunk_precision'] * 100:.1f}%) |",
         f"| **Latency (Avg / P50 / P95)** | `{s['latency_avg_ms']:.1f} / {s['latency_p50_ms']:.1f} / {s['latency_p95_ms']:.1f} ms` |",
@@ -42,7 +43,7 @@ def render_anonymized_markdown(report: dict[str, Any], label: str = "Private Pro
         "",
         "## Anonymized Per-Query Breakdown",
         "",
-        "| Query | Category | Hit@5 | RR | Prec | Latency | AST Tok | Base Tok | Saved |",
+        f"| Query | Category | Hit@{top_k} | RR | Prec | Latency | AST Tok | Base Tok | Saved |",
         "|---|---|---|---|---|---|---|---|---|",
     ]
     for idx, q in enumerate(report["per_query"], start=1):
@@ -59,13 +60,19 @@ def render_anonymized_markdown(report: dict[str, Any], label: str = "Private Pro
 def render_social_post(report: dict[str, Any], label: str = "a private production repo") -> str:
     """Render ready-to-paste LinkedIn / X post copy."""
     s = report["summary"]
+    top_k = int(s.get("top_k", 5))
+    provider_note = (
+        f"100% local {s['model']}"
+        if s["provider"] == "local"
+        else f"{s['provider']} / {s['model']}"
+    )
     return (
         f"Just benchmarked MicroIndex MCP ({s.get('microindex_version', 'v1.0-lite')}) on {label} "
         f"({s['total_files']} files / {s['total_chunks']:,} Tree-sitter AST chunks):\n\n"
         f"• Token Savings: {s['token_savings_pct']:.2f}% "
         f"({_fmt_num(s['avg_ast_tokens_per_query'])} vs {_fmt_num(s['avg_baseline_tokens_per_query'])} tok/query)\n"
-        f"• Hit@5: {s['hit_at_5'] * 100:.1f}% | MRR: {s['mrr']:.4f}\n"
-        f"• Search Latency: {s['latency_avg_ms']:.1f} ms (100% local {s['model']} on CPU)\n\n"
+        f"• Hit@{top_k}: {s['hit_at_5'] * 100:.1f}% | MRR: {s['mrr']:.4f}\n"
+        f"• Search Latency: {s['latency_avg_ms']:.1f} ms ({provider_note})\n\n"
         "Instead of letting AI agents grep + read entire files, give them a 2-tool AST + LanceDB MCP server.\n"
         "Repo: https://github.com/ingvar-soloma/microindex-mcp\n"
         "Open Source (MIT) by Ihor Solomianyi (ingvarsoloma.dev)\n"
@@ -76,6 +83,7 @@ def render_social_post(report: dict[str, Any], label: str = "a private productio
 def render_viral_svg_card(report: dict[str, Any], label: str = "Private Production Codebase") -> str:
     """Render a crisp 1200x630 dark-mode SVG card for LinkedIn / X."""
     s = report["summary"]
+    top_k = int(s.get("top_k", 5))
     version = html.escape(str(s.get("microindex_version", "v1.0-lite")))
     safe_label = html.escape(label)
     model = html.escape(f"{s['provider']} / {s['model']}")
@@ -83,7 +91,6 @@ def render_viral_svg_card(report: dict[str, Any], label: str = "Private Producti
     hit_str = f"{s['hit_at_5'] * 100:.0f}%"
     mrr_str = f"{s['mrr']:.2f}"
     lat_str = f"{s['latency_avg_ms']:.1f} ms"
-    scale_str = f"{s['total_files']} files • {s['total_chunks']:,} chunks"
 
     ast_tok = float(s["avg_ast_tokens_per_query"])
     base_tok = max(1.0, float(s["avg_baseline_tokens_per_query"]))
@@ -138,7 +145,7 @@ def render_viral_svg_card(report: dict[str, Any], label: str = "Private Producti
 
   <!-- 4 Metric Tiles -->
   <rect x="64" y="436" width="248" height="112" rx="14" fill="#0f172a" fill-opacity="0.9" stroke="#1e293b" stroke-width="1.5"/>
-  <text x="88" y="470" fill="#94a3b8" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="15" font-weight="600">HIT@5 RECALL</text>
+  <text x="88" y="470" fill="#94a3b8" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="15" font-weight="600">HIT@{top_k} RECALL</text>
   <text x="88" y="520" fill="#f8fafc" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="38" font-weight="800">{hit_str}</text>
 
   <rect x="338" y="436" width="248" height="112" rx="14" fill="#0f172a" fill-opacity="0.9" stroke="#1e293b" stroke-width="1.5"/>

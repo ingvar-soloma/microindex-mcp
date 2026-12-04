@@ -21,14 +21,14 @@ setup:
 		if [ "$$(uname -s)" = "Linux" ] && [ "$(CUDA)" = "0" ]; then \
 			uv pip install --python $(PYTHON) --index-url https://download.pytorch.org/whl/cpu torch; \
 		fi; \
-		uv pip install --python $(PYTHON) -e .; \
+		uv pip install --python $(PYTHON) -e ".[dev]"; \
 	else \
 		python3 -m venv $(VENV); \
 		$(VENV)/bin/pip install --upgrade pip; \
 		if [ "$$(uname -s)" = "Linux" ] && [ "$(CUDA)" = "0" ]; then \
 			$(VENV)/bin/pip install --index-url https://download.pytorch.org/whl/cpu torch; \
 		fi; \
-		$(VENV)/bin/pip install -e .; \
+		$(VENV)/bin/pip install -e ".[dev]"; \
 	fi
 	@echo "Setup complete. Activate with: source $(VENV)/bin/activate"
 
@@ -53,13 +53,22 @@ gen-queries:
 		$(if $(GEN_MODEL),--model $(GEN_MODEL),)
 
 bench-repo: gen-queries
-	$(PYTHON) -u benchmarks/run_benchmark.py --project $(TARGET) \
-		--queries $(if $(OUT),$(OUT),benchmarks/queries_$(shell basename "$(TARGET)").json) \
-		--provider $(PROVIDER) \
-		$(if $(MODEL),--model $(MODEL),) \
+	@QUERIES_FILE="$(OUT)"; \
+	if [ -z "$$QUERIES_FILE" ]; then \
+		SLUG=$$($(PYTHON) -c 'import re, sys; from pathlib import Path; print(re.sub(r"[^A-Za-z0-9_.-]+", "_", Path(sys.argv[1]).expanduser().resolve().name))' "$(TARGET)"); \
+		QUERIES_FILE="benchmarks/queries_$${SLUG}.json"; \
+	fi; \
+	$(PYTHON) -u benchmarks/run_benchmark.py --project "$(TARGET)" \
+		--queries "$$QUERIES_FILE" \
+		--provider "$(PROVIDER)" \
+		$(if $(MODEL),--model "$(MODEL)",) \
 		$(if $(filter 1,$(SHARE)),--share,)
 
 share:
+	@if [ -z "$(REPORT)" ]; then \
+		echo "Usage: make share REPORT=benchmarks/reports/<project>/<version>/<report>.json" >&2; \
+		exit 1; \
+	fi
 	$(PYTHON) -u benchmarks/share_card.py "$(REPORT)"
 
 test:

@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
+
+import pytest
 
 from benchmarks.run_benchmark import run_benchmark
 from src.indexer import get_file_chunks, update_index
@@ -11,6 +14,17 @@ from src.languages.registry import get_extractor
 REPO_ROOT = Path(__file__).resolve().parent.parent
 POLYGLOT_DIR = REPO_ROOT / "examples" / "polyglot-mini"
 QUERIES_FILE = REPO_ROOT / "benchmarks" / "queries_polyglot.json"
+
+
+@pytest.fixture(scope="module")
+def polyglot_benchmark_report(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
+    """Run the polyglot benchmark once per module for retrieval, token, and latency gates."""
+    db_dir = tmp_path_factory.mktemp("polyglot_bench") / ".lancedb_data"
+    return run_benchmark(
+        project_dir=POLYGLOT_DIR,
+        queries_path=QUERIES_FILE,
+        db_dir=db_dir,
+    )
 
 
 def test_polyglot_language_coverage(tmp_path: Path) -> None:
@@ -44,37 +58,22 @@ def test_polyglot_language_coverage(tmp_path: Path) -> None:
         )
 
 
-def test_retrieval_quality_gates(tmp_path: Path) -> None:
+def test_retrieval_quality_gates(polyglot_benchmark_report: dict[str, Any]) -> None:
     """Ensure Hit@5 >= 0.80 and MRR >= 0.60 on polyglot-mini."""
-    report = run_benchmark(
-        project_dir=POLYGLOT_DIR,
-        queries_path=QUERIES_FILE,
-        db_dir=tmp_path / ".lancedb_data",
-    )
-    summary = report["summary"]
+    summary = polyglot_benchmark_report["summary"]
     assert summary["hit_at_5"] >= 0.80, f"Hit@5 below gate: {summary['hit_at_5']}"
     assert summary["mrr"] >= 0.60, f"MRR below gate: {summary['mrr']}"
 
 
-def test_token_savings_gate(tmp_path: Path) -> None:
+def test_token_savings_gate(polyglot_benchmark_report: dict[str, Any]) -> None:
     """Ensure AST retrieval saves at least 50% tokens vs baseline grep + full-file read."""
-    report = run_benchmark(
-        project_dir=POLYGLOT_DIR,
-        queries_path=QUERIES_FILE,
-        db_dir=tmp_path / ".lancedb_data",
-    )
-    savings = report["summary"]["token_savings_pct"]
+    savings = polyglot_benchmark_report["summary"]["token_savings_pct"]
     assert savings >= 50.0, f"Token savings below gate: {savings}%"
 
 
-def test_warm_search_latency_gate(tmp_path: Path) -> None:
+def test_warm_search_latency_gate(polyglot_benchmark_report: dict[str, Any]) -> None:
     """Ensure warm semantic query latency averages under 250 ms."""
-    report = run_benchmark(
-        project_dir=POLYGLOT_DIR,
-        queries_path=QUERIES_FILE,
-        db_dir=tmp_path / ".lancedb_data",
-    )
-    avg_latency = report["summary"]["latency_avg_ms"]
+    avg_latency = polyglot_benchmark_report["summary"]["latency_avg_ms"]
     assert avg_latency < 250.0, f"Warm latency too high: {avg_latency} ms"
 
 

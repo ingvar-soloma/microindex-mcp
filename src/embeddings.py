@@ -55,6 +55,11 @@ def _is_hf_model_cached(model_name: str) -> bool:
     return (cache_folder / "snapshots").is_dir()
 
 
+def _sanitize_url(url: str) -> str:
+    """Strip query parameters from a URL before including it in error messages."""
+    return url.split("?", 1)[0]
+
+
 def _http_post_json(
     url: str,
     payload: dict[str, Any],
@@ -67,14 +72,17 @@ def _http_post_json(
     if headers:
         req_headers.update(headers)
     req = urllib.request.Request(url, data=body, headers=req_headers, method="POST")
+    safe_url = _sanitize_url(url)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", errors="replace")
-        raise RuntimeError(f"HTTP {exc.code} from {url}: {detail}") from exc
+        err = RuntimeError(f"HTTP {exc.code} from {safe_url}: {detail}")
+        setattr(err, "status_code", exc.code)
+        raise err from exc
     except urllib.error.URLError as exc:
-        raise RuntimeError(f"Network error calling {url}: {exc.reason}") from exc
+        raise RuntimeError(f"Network error calling {safe_url}: {exc.reason}") from exc
 
 
 class LocalEmbeddingProvider(EmbeddingProvider):
@@ -186,8 +194,10 @@ class OllamaEmbeddingProvider(EmbeddingProvider):
             if isinstance(embeddings, list) and len(embeddings) == len(texts):
                 self._dim = len(embeddings[0])
                 return [[float(x) for x in vec] for vec in embeddings]
-        except RuntimeError:
-            pass
+        except RuntimeError as exc:
+            # Only fall back to legacy /api/embeddings when /api/embed endpoint is unsupported.
+            if getattr(exc, "status_code", None) not in (404, 405):
+                raise
 
         # Fallback for older Ollama servers supporting /api/embeddings single-prompt endpoint.
         results: list[list[float]] = []
@@ -264,7 +274,7 @@ class OpenAIEmbeddingProvider(EmbeddingProvider):
 class GeminiEmbeddingProvider(EmbeddingProvider):
     """Google Gemini Embeddings provider via Generative Language REST API."""
 
-    DEFAULT_MODEL = "text-embedding-004"
+    DEFAULT_MODEL = "gemini-embedding-2"
 
     def __init__(self, model_name: str | None = None, api_key: str | None = None) -> None:
         self._model_name = model_name or self.DEFAULT_MODEL
@@ -298,8 +308,8 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
         )
         url = (
             f"https://generativelanguage.googleapis.com/v1beta/{model_path}:batchEmbedContents"
-            f"?key={self._api_key}"
         )
+        headers = {"x-goog-api-key": self._api_key}
 
         all_vectors: list[list[float]] = []
         batch_size = 50
@@ -312,7 +322,7 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
                 }
                 for text in batch
             ]
-            data = _http_post_json(url, {"requests": requests_payload})
+            data = _http_post_json(url, {"requests": requests_payload}, headers=headers)
             for emb in data["embeddings"]:
                 all_vectors.append([float(x) for x in emb["values"]])
 

@@ -24,6 +24,11 @@ class VueExtractor(BaseLanguageExtractor):
             language_capsule=tree_sitter_html.language(),
             node_type_prefix="vue_template",
         )
+        self._plain_splitter = TreeSitterExtractor(
+            name="vue_plain",
+            extensions=(".vue",),
+            language_capsule=tree_sitter_html.language(),
+        )
 
     @staticmethod
     def _tag_name(node: Node, source_bytes: bytes) -> str:
@@ -33,6 +38,15 @@ class VueExtractor(BaseLanguageExtractor):
                     if sub.type == "tag_name":
                         return source_bytes[sub.start_byte : sub.end_byte].decode("utf-8", errors="replace").lower()
         return ""
+
+    @staticmethod
+    def _script_lang(node: Node, source_bytes: bytes) -> str:
+        for child in node.children:
+            if child.type == "start_tag":
+                tag_text = source_bytes[child.start_byte : child.end_byte].decode("utf-8", errors="replace").lower()
+                if 'lang="tsx"' in tag_text or "lang='tsx'" in tag_text or 'lang="jsx"' in tag_text or "lang='jsx'" in tag_text:
+                    return "tsx"
+        return "ts"
 
     def _extract_script_node(self, node: Node, source_bytes: bytes, file_path: str, max_chars: int) -> list[CodeChunk]:
         full_text = source_bytes[node.start_byte : node.end_byte].decode("utf-8", errors="replace")
@@ -49,20 +63,26 @@ class VueExtractor(BaseLanguageExtractor):
 
         raw_node = next((child for child in node.children if child.type == "raw_text"), None)
         if raw_node is None:
-            return self._html_helper._split_oversized_leaf(
+            return self._plain_splitter._split_oversized_leaf(
                 text=full_text,
                 file_path=file_path,
-                node_type="script",
+                node_type="vue_script",
                 base_start_line=node.start_point[0] + 1,
                 max_chars=max_chars,
             )
 
         raw_text = source_bytes[raw_node.start_byte : raw_node.end_byte].decode("utf-8", errors="replace")
         line_offset = raw_node.start_point[0]
+        lang = self._script_lang(node, source_bytes)
+        capsule = (
+            tree_sitter_typescript.language_tsx()
+            if lang == "tsx"
+            else tree_sitter_typescript.language_typescript()
+        )
         ts_extractor = TreeSitterExtractor(
-            name="vue_script_ts",
-            extensions=(".ts",),
-            language_capsule=tree_sitter_typescript.language_typescript(),
+            name=f"vue_script_{lang}",
+            extensions=(".tsx",) if lang == "tsx" else (".ts",),
+            language_capsule=capsule,
             node_type_prefix="vue_script",
             line_offset=line_offset,
         )
@@ -109,17 +129,28 @@ class VueExtractor(BaseLanguageExtractor):
                 chunks.extend(self._extract_template_node(child, source_bytes, file_path, max_chars))
             elif child.type in ("style_element", "element"):
                 text = source_bytes[child.start_byte : child.end_byte].decode("utf-8", errors="replace")
-                if text.strip() and len(text) <= max_chars:
+                if text.strip():
                     tag = self._tag_name(child, source_bytes) or child.type.replace("_element", "")
-                    chunks.append(
-                        CodeChunk(
-                            file_path=file_path,
-                            content=text,
-                            node_type=f"vue_{tag}",
-                            start_line=child.start_point[0] + 1,
-                            end_line=child.end_point[0] + 1,
+                    if len(text) <= max_chars:
+                        chunks.append(
+                            CodeChunk(
+                                file_path=file_path,
+                                content=text,
+                                node_type=f"vue_{tag}",
+                                start_line=child.start_point[0] + 1,
+                                end_line=child.end_point[0] + 1,
+                            )
                         )
-                    )
+                    else:
+                        chunks.extend(
+                            self._plain_splitter._split_oversized_leaf(
+                                text=text,
+                                file_path=file_path,
+                                node_type=f"vue_{tag}",
+                                base_start_line=child.start_point[0] + 1,
+                                max_chars=max_chars,
+                            )
+                        )
 
         if not chunks and source.strip():
             return self._html_helper.extract(source, file_path=file_path, max_chars=max_chars)

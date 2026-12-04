@@ -24,6 +24,10 @@ dependencies = [
     "sentence-transformers>=3.0.0",
     "fastmcp>=2.0.0",
     "tiktoken>=0.7.0",
+]
+
+[project.optional-dependencies]
+dev = [
     "pytest>=8.0.0",
 ]
 

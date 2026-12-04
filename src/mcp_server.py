@@ -37,7 +37,7 @@ _DEFAULT_CONFIG: dict[str, Path | None] = {
     "project_dir": None,
     "db_dir": None,
 }
-_TABLE_CACHE: dict[Path, Any] = {}
+_TABLE_CACHE: dict[Path, tuple[Any, int | None]] = {}
 _EMBEDDER_CACHE: dict[tuple[str, str], EmbeddingProvider] = {}
 
 
@@ -75,28 +75,44 @@ def _not_initialized_message(target_project: Path, db_dir: Path) -> str:
     )
 
 
-def _ensure_initialized(project_dir: str = "") -> tuple[Path, Any, EmbeddingProvider]:
+def _state_mtime_ns(db_dir: Path) -> int | None:
+    state_path = db_dir / "index_state.json"
+    try:
+        return state_path.stat().st_mtime_ns
+    except OSError:
+        return None
+
+
+def _ensure_table(project_dir: str = "") -> tuple[Path, Any]:
     target_project, db_dir = _resolve_target(project_dir)
+    current_mtime = _state_mtime_ns(db_dir)
 
-    table = _TABLE_CACHE.get(db_dir)
+    cached = _TABLE_CACHE.get(db_dir)
+    if cached is not None:
+        cached_table, cached_mtime = cached
+        if current_mtime is not None and cached_mtime == current_mtime:
+            return db_dir, cached_table
+
+    if not db_dir.is_dir():
+        _TABLE_CACHE.pop(db_dir, None)
+        raise FileNotFoundError(_not_initialized_message(target_project, db_dir))
+    db = lancedb.connect(str(db_dir))
+    table = _open_table_or_none(db, TABLE_NAME)
     if table is None:
-        if not db_dir.is_dir():
-            raise FileNotFoundError(_not_initialized_message(target_project, db_dir))
-        db = lancedb.connect(str(db_dir))
-        table = _open_table_or_none(db, TABLE_NAME)
-        if table is None:
-            raise FileNotFoundError(_not_initialized_message(target_project, db_dir))
-        _TABLE_CACHE[db_dir] = table
+        _TABLE_CACHE.pop(db_dir, None)
+        raise FileNotFoundError(_not_initialized_message(target_project, db_dir))
+    _TABLE_CACHE[db_dir] = (table, current_mtime)
+    return db_dir, table
 
+
+def _ensure_embedder(db_dir: Path) -> EmbeddingProvider:
     index_state = _load_state(db_dir / "index_state.json")
-    provider = (
-        os.getenv("MICROINDEX_EMBEDDING_PROVIDER")
-        or index_state.get("provider")
-        or "local"
-    )
+    env_provider = os.getenv("MICROINDEX_EMBEDDING_PROVIDER", "").strip().lower()
+    state_provider = str(index_state.get("provider") or "").strip().lower()
+    provider = env_provider or state_provider or "local"
     model = (
-        os.getenv("MICROINDEX_EMBEDDING_MODEL")
-        or index_state.get("model")
+        os.getenv("MICROINDEX_EMBEDDING_MODEL", "").strip()
+        or (index_state.get("model") if not env_provider or env_provider == state_provider else "")
         or ""
     )
     cache_key = (str(provider), str(model))
@@ -104,7 +120,12 @@ def _ensure_initialized(project_dir: str = "") -> tuple[Path, Any, EmbeddingProv
     if embedder is None:
         embedder = create_embedding_provider(provider=provider, model=model or None)
         _EMBEDDER_CACHE[cache_key] = embedder
+    return embedder
 
+
+def _ensure_initialized(project_dir: str = "") -> tuple[Path, Any, EmbeddingProvider]:
+    db_dir, table = _ensure_table(project_dir)
+    embedder = _ensure_embedder(db_dir)
     return db_dir, table, embedder
 
 
@@ -148,7 +169,7 @@ def get_code_chunk(file_path: str, node_type: str = "", project_dir: str = "") -
         return "file_path must not be empty."
 
     try:
-        db_dir, table, _ = _ensure_initialized(project_dir)
+        db_dir, table = _ensure_table(project_dir)
         chunks = get_file_chunks(
             file_path=file_path,
             node_type=node_type,

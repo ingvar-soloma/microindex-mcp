@@ -27,8 +27,6 @@ IGNORED_DIRS: frozenset[str] = frozenset(
         ".git",
         "node_modules",
         "vendor",
-        "storage",
-        "cache",
         "dist",
         "build",
         ".venv",
@@ -96,25 +94,28 @@ def _has_ignored_part(rel_path: Path) -> bool:
 
 def discover_source_files(project_dir: Path) -> list[Path]:
     """Walk project_dir returning sorted supported source files, respecting .gitignore when present."""
-    if (project_dir / ".git").exists():
+    try:
         proc = subprocess.run(
             ["git", "-C", str(project_dir), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
             capture_output=True,
             text=True,
             check=False,
         )
-        if proc.returncode == 0:
-            files: list[Path] = []
-            for raw_rel in proc.stdout.split("\0"):
-                if not raw_rel:
-                    continue
-                rel = Path(raw_rel)
-                if _has_ignored_part(rel):
-                    continue
-                full_path = project_dir / rel
-                if full_path.is_file() and get_extractor(full_path) is not None:
-                    files.append(full_path)
-            return sorted(set(files))
+    except OSError:
+        proc = None
+
+    if proc is not None and proc.returncode == 0:
+        files: list[Path] = []
+        for raw_rel in proc.stdout.split("\0"):
+            if not raw_rel:
+                continue
+            rel = Path(raw_rel)
+            if _has_ignored_part(rel):
+                continue
+            full_path = project_dir / rel
+            if full_path.is_file() and get_extractor(full_path) is not None:
+                files.append(full_path)
+        return sorted(set(files))
 
     files = []
     for root, dirs, filenames in os.walk(project_dir):
@@ -166,6 +167,25 @@ def _delete_ids(table: Any, chunk_ids: list[str]) -> None:
         batch = chunk_ids[idx : idx + batch_size]
         escaped = ", ".join("'" + cid.replace("'", "''") + "'" for cid in batch)
         table.delete(f"id IN ({escaped})")
+
+
+def _fetch_vectors_by_ids(table: Any, chunk_ids: list[str]) -> dict[str, list[float]]:
+    vectors: dict[str, list[float]] = {}
+    batch_size = 200
+    for idx in range(0, len(chunk_ids), batch_size):
+        batch = chunk_ids[idx : idx + batch_size]
+        escaped = ", ".join("'" + cid.replace("'", "''") + "'" for cid in batch)
+        rows = (
+            table.search()
+            .where(f"id IN ({escaped})", prefilter=True)
+            .limit(len(batch))
+            .to_list()
+        )
+        for row in rows:
+            vec = row.get("vector")
+            if vec is not None:
+                vectors[str(row["id"])] = [float(x) for x in vec]
+    return vectors
 
 
 def update_index(
@@ -259,6 +279,46 @@ def update_index(
         for cid in desired_ids
         if cid not in prev_chunks or prev_chunks[cid].get("hash") != desired_records[cid]["hash"]
     )
+    to_update_meta_ids = sorted(
+        cid
+        for cid in desired_ids
+        if cid in prev_chunks
+        and prev_chunks[cid].get("hash") == desired_records[cid]["hash"]
+        and "start_line" in prev_chunks[cid]
+        and (
+            prev_chunks[cid].get("start_line") != desired_records[cid]["start_line"]
+            or prev_chunks[cid].get("end_line") != desired_records[cid]["end_line"]
+            or prev_chunks[cid].get("node_type") != desired_records[cid]["node_type"]
+        )
+    )
+
+    if table is not None and to_update_meta_ids:
+        existing_vectors = _fetch_vectors_by_ids(table, to_update_meta_ids)
+        meta_rows: list[dict[str, Any]] = []
+        meta_replaced_ids: list[str] = []
+        for cid in to_update_meta_ids:
+            vec = existing_vectors.get(cid)
+            if vec is None:
+                to_add_ids.append(cid)
+                continue
+            rec = desired_records[cid]
+            meta_replaced_ids.append(cid)
+            meta_rows.append(
+                {
+                    "id": rec["id"],
+                    "file_path": rec["file_path"],
+                    "content": rec["content"],
+                    "node_type": rec["node_type"],
+                    "start_line": rec["start_line"],
+                    "end_line": rec["end_line"],
+                    "vector": vec,
+                }
+            )
+        if meta_replaced_ids:
+            _delete_ids(table, meta_replaced_ids)
+            table.add(meta_rows)
+        to_add_ids.sort()
+
     unchanged_count = len(desired_ids) - len(to_add_ids)
 
     print(
@@ -314,8 +374,12 @@ def update_index(
         else:
             table.add(rows)
     elif table is None and not desired_records:
-        # Empty project edge case: nothing to write yet.
-        pass
+        # Empty project edge case: drop any stale table on rebuild so old chunks do not linger.
+        if rebuild:
+            try:
+                db.drop_table(TABLE_NAME)
+            except Exception:
+                pass
 
     next_state = {
         "version": STATE_VERSION,
@@ -325,6 +389,9 @@ def update_index(
             cid: {
                 "hash": rec["hash"],
                 "file_path": rec["file_path"],
+                "node_type": rec["node_type"],
+                "start_line": rec["start_line"],
+                "end_line": rec["end_line"],
             }
             for cid, rec in desired_records.items()
         },
@@ -373,9 +440,15 @@ def search_index(
     active_embedder = embedder
     if active_embedder is None:
         state = _load_state(resolved_db / "index_state.json")
+        env_provider = os.getenv("MICROINDEX_EMBEDDING_PROVIDER", "").strip().lower()
+        state_provider = str(state.get("provider") or "").strip().lower()
+        resolved_provider = env_provider or state_provider or None
+        resolved_model = os.getenv("MICROINDEX_EMBEDDING_MODEL", "").strip() or (
+            state.get("model") if not env_provider or env_provider == state_provider else None
+        )
         active_embedder = create_embedding_provider(
-            provider=os.getenv("MICROINDEX_EMBEDDING_PROVIDER") or state.get("provider"),
-            model=os.getenv("MICROINDEX_EMBEDDING_MODEL") or state.get("model"),
+            provider=resolved_provider,
+            model=resolved_model,
         )
 
     query_vec = active_embedder.embed([query])[0]
@@ -407,7 +480,10 @@ def get_file_chunks(
     table: Any | None = None,
 ) -> list[dict[str, Any]]:
     """Retrieve indexed AST chunks for a specific relative file path."""
-    normalized = file_path.replace("\\", "/").lstrip("./").strip()
+    normalized = file_path.strip().replace("\\", "/")
+    while normalized.startswith("./"):
+        normalized = normalized[2:]
+    normalized = normalized.lstrip("/")
     if not normalized:
         return []
 

@@ -26,6 +26,7 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
+from src.indexer import discover_source_files
 from src.languages.registry import get_supported_extensions
 
 _CLOUD_PROVIDERS = {"openai", "gemini"}
@@ -81,8 +82,12 @@ def _sample_commits(
     max_history: int = 120,
     seed: int = 42,
 ) -> list[dict[str, Any]]:
-    """Sample non-merge commits that touch 1..5 supported source files."""
+    """Sample non-merge commits that touch 1..5 currently existing indexed source files."""
     supported_exts = get_supported_extensions()
+    active_files = {
+        p.relative_to(project_dir).as_posix()
+        for p in discover_source_files(project_dir)
+    }
     raw_log = _run_git(
         project_dir,
         ["log", "--no-merges", f"-n{max_history}", "--pretty=format:%H\t%s"],
@@ -97,12 +102,14 @@ def _sample_commits(
             continue
         files_raw = _run_git(
             project_dir,
-            ["diff-tree", "--no-commit-id", "--name-only", "-r", sha],
+            ["-c", "core.quotePath=false", "diff-tree", "--no-commit-id", "--name-only", "-r", sha],
         )
         changed_files = [
             f.strip()
             for f in files_raw.splitlines()
-            if f.strip() and Path(f.strip()).suffix.lower() in supported_exts
+            if f.strip()
+            and Path(f.strip()).suffix.lower() in supported_exts
+            and f.strip() in active_files
         ]
         if 1 <= len(changed_files) <= 5:
             candidates.append(
@@ -186,6 +193,14 @@ def _http_post_json(url: str, payload: dict[str, Any], headers: dict[str, str] |
         raise RuntimeError(f"LLM API HTTP {exc.code}: {exc.read().decode('utf-8', errors='replace')}") from exc
 
 
+def _parse_llm_json(raw_text: str) -> dict[str, Any]:
+    cleaned = raw_text.strip()
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(r"\s*```$", "", cleaned)
+    return json.loads(cleaned)
+
+
 def _call_llm_for_query(
     provider: str,
     model: str | None,
@@ -243,7 +258,7 @@ def _call_llm_for_query(
         chosen_model = model or "gemini-3.8-flash"
         url = (
             f"https://generativelanguage.googleapis.com/v1beta/models/{chosen_model}"
-            f":generateContent?key={api_key}"
+            ":generateContent"
         )
         resp = _http_post_json(
             url,
@@ -251,6 +266,7 @@ def _call_llm_for_query(
                 "contents": [{"parts": [{"text": prompt}]}],
                 "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2},
             },
+            headers={"x-goog-api-key": api_key},
         )
         raw_text = resp["candidates"][0]["content"]["parts"][0]["text"]
         meta = resp.get("usageMetadata", {})
@@ -261,7 +277,7 @@ def _call_llm_for_query(
     else:
         raise ValueError(f"Unsupported generator provider: {provider}")
 
-    parsed = json.loads(raw_text)
+    parsed = _parse_llm_json(raw_text)
     return {
         "query": str(parsed["query"]).strip(),
         "expected_terms": [str(t) for t in parsed.get("expected_terms", [])][:4],
@@ -365,7 +381,7 @@ def main(argv: list[str] | None = None) -> int:
         out_path = Path(args.out)
     else:
         repo_slug = re.sub(r"[^A-Za-z0-9_.-]+", "_", project_dir.name)
-        out_path = Path("benchmarks") / f"queries_{repo_slug}.json"
+        out_path = _REPO_ROOT / "benchmarks" / f"queries_{repo_slug}.json"
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(generated, indent=2), encoding="utf-8")
     print(_color(f"Generated {len(generated)} benchmark queries -> {out_path}", "32;1"))

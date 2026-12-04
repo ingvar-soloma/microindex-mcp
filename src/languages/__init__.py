@@ -97,6 +97,38 @@ class TreeSitterExtractor(BaseLanguageExtractor):
 
         for line in lines:
             line_len = len(line)
+            if line_len > max_chars:
+                if buf:
+                    content = "".join(buf).rstrip("\n")
+                    if content.strip():
+                        chunks.append(
+                            CodeChunk(
+                                file_path=file_path,
+                                content=content,
+                                node_type=self._format_node_type(node_type),
+                                start_line=chunk_start,
+                                end_line=current_line - 1,
+                            )
+                        )
+                    buf = []
+                    buf_len = 0
+                raw_line = line.rstrip("\n")
+                for offset in range(0, len(raw_line), max_chars):
+                    piece = raw_line[offset : offset + max_chars]
+                    if piece.strip():
+                        chunks.append(
+                            CodeChunk(
+                                file_path=file_path,
+                                content=piece,
+                                node_type=self._format_node_type(node_type),
+                                start_line=current_line,
+                                end_line=current_line,
+                            )
+                        )
+                current_line += 1
+                chunk_start = current_line
+                continue
+
             if buf and buf_len + line_len > max_chars:
                 content = "".join(buf).rstrip("\n")
                 if content.strip():
@@ -227,8 +259,10 @@ class TreeSitterExtractor(BaseLanguageExtractor):
 
             # Merge small adjacent nodes (imports, comments, properties, short statements) up to max_chars.
             if buf_start_byte is not None:
-                candidate_len = node.end_byte - buf_start_byte
-                if candidate_len <= max_chars:
+                candidate_text = source_bytes[buf_start_byte : node.end_byte].decode(
+                    "utf-8", errors="replace"
+                )
+                if len(candidate_text) <= max_chars:
                     buf_nodes.append(node)
                     buf_end_byte = node.end_byte
                     buf_end_line = max(buf_end_line, node.end_point[0])

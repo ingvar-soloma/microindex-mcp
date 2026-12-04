@@ -95,29 +95,40 @@ def _extract_grep_keywords(query_item: dict[str, Any]) -> list[str]:
     return [tok.lower() for tok in tokens if tok.lower() not in _STOPWORDS][:5]
 
 
-def _baseline_grep_read(
+def _prepare_baseline_corpus(
     project_dir: Path,
     source_files: list[Path],
-    keywords: list[str],
     encoding: tiktoken.Encoding,
+) -> tuple[list[tuple[str, int]], int]:
+    """Pre-read and pre-tokenize repository files once for baseline grep+read simulation."""
+    corpus: list[tuple[str, int]] = []
+    total_repo_tokens = 0
+    for path in source_files:
+        text = path.read_text(encoding="utf-8", errors="replace")
+        rel_text = f"{path.relative_to(project_dir).as_posix()}\n{text}".lower()
+        tok_count = len(encoding.encode(text, disallowed_special=()))
+        corpus.append((rel_text, tok_count))
+        total_repo_tokens += tok_count
+    return corpus, total_repo_tokens
+
+
+def _baseline_grep_read(
+    corpus: list[tuple[str, int]],
+    total_repo_tokens: int,
+    keywords: list[str],
 ) -> tuple[int, int]:
     """Simulate a baseline coding agent: grep keywords, then read matching files in full."""
     matched_tokens = 0
     matched_files = 0
-    total_repo_tokens = 0
 
-    for path in source_files:
-        text = path.read_text(encoding="utf-8", errors="replace")
-        rel_text = f"{path.relative_to(project_dir).as_posix()}\n{text}".lower()
-        tok_count = len(encoding.encode(text))
-        total_repo_tokens += tok_count
+    for rel_text, tok_count in corpus:
         if keywords and any(kw in rel_text for kw in keywords):
             matched_tokens += tok_count
             matched_files += 1
 
     # If grep finds nothing (pure semantic mismatch), agent falls back to scanning files.
     if matched_files == 0:
-        return total_repo_tokens, len(source_files)
+        return total_repo_tokens, len(corpus)
     return matched_tokens, matched_files
 
 
@@ -162,6 +173,7 @@ def run_benchmark(
     db = lancedb.connect(str(resolved_db))
     table = db.open_table(TABLE_NAME)
     encoding = tiktoken.get_encoding("o200k_base")
+    baseline_corpus, total_repo_tokens = _prepare_baseline_corpus(resolved_project, source_files, encoding)
     print(f"[bench] Running {len(queries)} benchmark queries...", file=sys.stderr, flush=True)
 
     # Warm up embedding model & LanceDB mmap cache before timing queries.
@@ -216,10 +228,10 @@ def run_benchmark(
         rr = (1.0 / first_rank) if first_rank is not None else 0.0
         chunk_precision = (relevant_chunks / len(results)) if results else 0.0
 
-        ast_tokens = len(encoding.encode("\n\n".join(ast_payload_parts)))
+        ast_tokens = len(encoding.encode("\n\n".join(ast_payload_parts), disallowed_special=()))
         grep_keywords = _extract_grep_keywords(item)
         baseline_tokens, baseline_files = _baseline_grep_read(
-            resolved_project, source_files, grep_keywords, encoding
+            baseline_corpus, total_repo_tokens, grep_keywords
         )
 
         savings_pct = (
@@ -322,11 +334,12 @@ def print_report(report: dict[str, Any]) -> None:
         f"AST Chunks: {s['total_chunks']} | Queries: {s['num_queries']}\n"
     )
 
+    top_k_label = f"Hit@{int(s.get('top_k', 5))}"
     hit_color = "1;32" if s["hit_at_5"] >= 0.80 else ("1;33" if s["hit_at_5"] >= 0.60 else "1;31")
     sav_color = "1;32" if s["token_savings_pct"] >= 80.0 else ("1;33" if s["token_savings_pct"] >= 50.0 else "1;31")
 
     summary_rows = [
-        ["Hit@5", f"{s['hit_at_5']:.2f} ({s['hit_at_5'] * 100:.1f}%)"],
+        [top_k_label, f"{s['hit_at_5']:.2f} ({s['hit_at_5'] * 100:.1f}%)"],
         ["MRR", f"{s['mrr']:.4f}"],
         ["Avg Chunk Precision", f"{s['avg_chunk_precision']:.2f} ({s['avg_chunk_precision'] * 100:.1f}%)"],
         [
@@ -368,7 +381,7 @@ def print_report(report: dict[str, Any]) -> None:
             [
                 "Query ID",
                 "Category",
-                "Hit@5",
+                top_k_label,
                 "RR",
                 "Prec",
                 "Latency",
@@ -384,6 +397,7 @@ def print_report(report: dict[str, Any]) -> None:
 
 def _render_markdown_report(report: dict[str, Any]) -> str:
     s = report["summary"]
+    top_k_label = f"Hit@{int(s.get('top_k', 5))}"
     project_name = Path(s["project_dir"]).name
     lines = [
         f"# MicroIndex Benchmark Report (`{project_name}`)",
@@ -397,7 +411,7 @@ def _render_markdown_report(report: dict[str, Any]) -> str:
         "",
         "| Metric | Value |",
         "|---|---|",
-        f"| **Hit@5** | `{s['hit_at_5']:.2f}` ({s['hit_at_5'] * 100:.1f}%) |",
+        f"| **{top_k_label}** | `{s['hit_at_5']:.2f}` ({s['hit_at_5'] * 100:.1f}%) |",
         f"| **MRR** | `{s['mrr']:.4f}` |",
         f"| **Avg Chunk Precision** | `{s['avg_chunk_precision']:.2f}` ({s['avg_chunk_precision'] * 100:.1f}%) |",
         f"| **Latency (Avg / P50 / P95)** | `{s['latency_avg_ms']:.1f} / {s['latency_p50_ms']:.1f} / {s['latency_p95_ms']:.1f} ms` |",
@@ -408,7 +422,7 @@ def _render_markdown_report(report: dict[str, Any]) -> str:
         "",
         "## Per-Query Breakdown",
         "",
-        "| Query ID | Category | Hit@5 | RR | Prec | Latency | AST Tok | Base Tok | Saved |",
+        f"| Query ID | Category | {top_k_label} | RR | Prec | Latency | AST Tok | Base Tok | Saved |",
         "|---|---|---|---|---|---|---|---|---|",
     ]
     for q in report["per_query"]:
@@ -508,6 +522,11 @@ def main(argv: list[str] | None = None) -> int:
             print(_color("Generated anonymized social share bundle:", "1;32"))
             for key, path in bundle.items():
                 print(f"  {key:8s}: {path}")
+    elif args.share:
+        print(
+            "[bench] Warning: --share was ignored because --no-save is set.",
+            file=sys.stderr,
+        )
 
     if args.json_out:
         out_path = Path(args.json_out)

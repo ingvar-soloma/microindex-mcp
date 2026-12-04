@@ -158,7 +158,12 @@ Register a stdio MCP server pointing to the shared `microindex-mcp` `.venv` and 
 }
 ```
 
-> **Tip for multiple repositories:** In global configs (e.g. Antigravity `~/.gemini/antigravity/mcp_config.json`), register one entry per repo (`MicroIndex-backend`, `MicroIndex-frontend`) with each entry pointing `INDEXER_DATA_DIR` to that repo's `.lancedb_data`.
+> **Tip for multiple repositories (avoiding MCP context bloat):**
+> - **Project-scoped hosts** (Claude Code `.mcp.json`, Cursor `.cursor/mcp.json`, VS Code `.vscode/mcp.json`) only load the server when that project is open.
+> - **Global-config hosts** (e.g. Antigravity `~/.gemini/antigravity/mcp_config.json`): every registered MCP server adds its tool schemas to the global system context. Reserve dedicated `MicroIndex-<project>` entries for **large monorepos** (or keep one `MicroIndex` entry and swap `INDEXER_DATA_DIR`). For smaller repos, skip adding a global MCP entry and query the local `.lancedb_data` via CLI/Python whenever needed instead:
+>   ```bash
+>   /path/to/microindex-mcp/.venv/bin/python -c "from src.indexer import search_index; print(search_index('/path/to/your-project', 'your query', top_k=5))"
+>   ```
 
 ### 3. Benchmark Your Own Repository (Auto-Generated from Git History)
 Want to measure Hit@5 and token savings on your own codebase in 60 seconds? `benchmarks/generate_queries.py` samples random non-merge commits and builds a query suite compatible with `make bench`:

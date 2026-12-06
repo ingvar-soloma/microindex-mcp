@@ -7,6 +7,7 @@ import json
 import math
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -233,6 +234,89 @@ def _baseline_rg_targeted_read(
     return rg_tokens, len(top_files), rg_hit
 
 
+def _find_ast_grep_binary() -> str | None:
+    """Return path to ast-grep binary (`ast-grep` or `sg`) if installed and verified."""
+    for candidate in ("ast-grep", "sg"):
+        resolved = shutil.which(candidate)
+        if not resolved:
+            continue
+        try:
+            proc = subprocess.run(
+                [resolved, "--version"],
+                capture_output=True,
+                text=True,
+                timeout=3,
+                check=False,
+            )
+            if "ast-grep" in (proc.stdout + proc.stderr).lower():
+                return resolved
+        except OSError:
+            continue
+    return None
+
+
+def _baseline_ast_grep_read(
+    ast_grep_bin: str,
+    project_dir: Path,
+    total_repo_tokens: int,
+    keywords: list[str],
+    encoding: tiktoken.Encoding,
+    expected_files: set[str],
+    expected_terms: list[str],
+    *,
+    top_k: int = 5,
+) -> tuple[int, int, bool]:
+    """Simulate structural `ast-grep` (`sg`) search + matched AST snippet reads."""
+    ident_kws = [kw for kw in keywords if re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", kw)][:4]
+    if not ident_kws:
+        return total_repo_tokens, 0, False
+
+    file_snippets: dict[str, list[str]] = {}
+    for kw in ident_kws:
+        try:
+            proc = subprocess.run(
+                [ast_grep_bin, "run", "--pattern", kw, "--json=compact", str(project_dir)],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+            if proc.returncode not in (0, 1) or not proc.stdout.strip():
+                continue
+            matches = json.loads(proc.stdout)
+            if not isinstance(matches, list):
+                continue
+            for m in matches[:30]:
+                raw_file = str(m.get("file") or "")
+                if not raw_file:
+                    continue
+                try:
+                    rel = Path(raw_file).resolve().relative_to(project_dir).as_posix()
+                except ValueError:
+                    rel = raw_file.replace("\\", "/")
+                snippet = str(m.get("text") or "").strip()
+                if snippet:
+                    file_snippets.setdefault(rel, []).append(snippet[:600])
+        except Exception:
+            continue
+
+    if not file_snippets:
+        return total_repo_tokens, 0, False
+
+    ranked = sorted(file_snippets.items(), key=lambda kv: (-len(kv[1]), kv[0]))[:top_k]
+    payload_parts: list[str] = []
+    sg_hit = False
+    for rel_path, snippets in ranked:
+        joined = "\n".join(snippets[:5])
+        payload_parts.append(f"{rel_path}\n{joined}")
+        if rel_path in expected_files:
+            if not expected_terms or any(t.lower() in joined.lower() for t in expected_terms):
+                sg_hit = True
+
+    sg_tokens = len(encoding.encode("\n\n".join(payload_parts), disallowed_special=()))
+    return sg_tokens, len(ranked), sg_hit
+
+
 def _is_chunk_relevant(hit: dict[str, Any], expected_files: set[str], expected_terms: list[str]) -> bool:
     if hit["file_path"] not in expected_files:
         return False
@@ -291,11 +375,14 @@ def run_benchmark(
     latencies_ms: list[float] = []
     hits = 0
     rg_hits = 0
+    sg_hits = 0
     mrr_sum = 0.0
     precision_sum = 0.0
     total_ast_tokens = 0
     total_baseline_tokens = 0
     total_rg_tokens = 0
+    total_sg_tokens = 0
+    ast_grep_bin = _find_ast_grep_binary()
 
     for item in queries:
         query_text = str(item["query"])
@@ -357,6 +444,29 @@ def run_benchmark(
             else 0.0
         )
 
+        sg_tokens = 0
+        sg_files = 0
+        sg_hit = False
+        sg_savings_pct = 0.0
+        if ast_grep_bin is not None:
+            sg_tokens, sg_files, sg_hit = _baseline_ast_grep_read(
+                ast_grep_bin,
+                resolved_project,
+                total_repo_tokens,
+                grep_keywords,
+                encoding,
+                expected_files,
+                expected_terms,
+                top_k=top_k,
+            )
+            sg_savings_pct = (
+                ((sg_tokens - ast_tokens) / sg_tokens) * 100.0
+                if sg_tokens > 0
+                else 0.0
+            )
+            sg_hits += int(sg_hit)
+            total_sg_tokens += sg_tokens
+
         hits += int(hit_at_k)
         rg_hits += int(rg_hit)
         mrr_sum += rr
@@ -365,25 +475,29 @@ def run_benchmark(
         total_baseline_tokens += baseline_tokens
         total_rg_tokens += rg_tokens
 
-        per_query.append(
-            {
-                "id": item.get("id", f"q_{len(per_query) + 1}"),
-                "category": item.get("category", "general"),
-                "hit_at_k": hit_at_k,
-                "first_rank": first_rank,
-                "reciprocal_rank": round(rr, 4),
-                "chunk_precision": round(chunk_precision, 4),
-                "latency_ms": round(latency_ms, 2),
-                "ast_tokens": ast_tokens,
-                "baseline_tokens": baseline_tokens,
-                "baseline_files_read": baseline_files,
-                "token_savings_pct": round(savings_pct, 2),
-                "rg_hit_at_k": rg_hit,
-                "rg_tokens": rg_tokens,
-                "rg_files_read": rg_files,
-                "rg_savings_pct": round(rg_savings_pct, 2),
-            }
-        )
+        q_entry: dict[str, Any] = {
+            "id": item.get("id", f"q_{len(per_query) + 1}"),
+            "category": item.get("category", "general"),
+            "hit_at_k": hit_at_k,
+            "first_rank": first_rank,
+            "reciprocal_rank": round(rr, 4),
+            "chunk_precision": round(chunk_precision, 4),
+            "latency_ms": round(latency_ms, 2),
+            "ast_tokens": ast_tokens,
+            "baseline_tokens": baseline_tokens,
+            "baseline_files_read": baseline_files,
+            "token_savings_pct": round(savings_pct, 2),
+            "rg_hit_at_k": rg_hit,
+            "rg_tokens": rg_tokens,
+            "rg_files_read": rg_files,
+            "rg_savings_pct": round(rg_savings_pct, 2),
+        }
+        if ast_grep_bin is not None:
+            q_entry["sg_hit_at_k"] = sg_hit
+            q_entry["sg_tokens"] = sg_tokens
+            q_entry["sg_files_read"] = sg_files
+            q_entry["sg_savings_pct"] = round(sg_savings_pct, 2)
+        per_query.append(q_entry)
 
     n = max(1, len(queries))
     sorted_lat = sorted(latencies_ms)
@@ -423,7 +537,18 @@ def run_benchmark(
         "total_rg_tokens": total_rg_tokens,
         "token_savings_pct": round(overall_savings, 2),
         "rg_token_savings_pct": round(overall_rg_savings, 2),
+        "sg_available": ast_grep_bin is not None,
     }
+    if ast_grep_bin is not None:
+        overall_sg_savings = (
+            ((total_sg_tokens - total_ast_tokens) / total_sg_tokens) * 100.0
+            if total_sg_tokens > 0
+            else 0.0
+        )
+        summary["sg_hit_at_5"] = round(sg_hits / n, 4)
+        summary["avg_sg_tokens_per_query"] = round(total_sg_tokens / n, 1)
+        summary["total_sg_tokens"] = total_sg_tokens
+        summary["sg_token_savings_pct"] = round(overall_sg_savings, 2)
 
     return {"summary": summary, "per_query": per_query}
 
@@ -491,6 +616,14 @@ def print_report(report: dict[str, Any]) -> None:
         ["Token Savings vs Grep + Full-File", f"{s['token_savings_pct']:.2f}%"],
         ["Token Savings vs rg + Targeted ±30L", f"{rg_sav:.2f}%"],
     ]
+    if s.get("sg_available"):
+        summary_rows.extend(
+            [
+                [top_k_label + " (ast-grep / sg)", f"{s['sg_hit_at_5']:.2f} ({s['sg_hit_at_5'] * 100:.1f}%)"],
+                ["Avg Tokens / Query (ast-grep / sg)", f"{s['avg_sg_tokens_per_query']:.1f} tok"],
+                ["Token Savings vs ast-grep (sg)", f"{s['sg_token_savings_pct']:.2f}%"],
+            ]
+        )
     print(
         _render_ascii_table(
             ["Metric", "Value"],

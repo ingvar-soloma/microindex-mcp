@@ -7,8 +7,10 @@ multi-project mode (pass `project_dir` to search_code / get_code_chunk).
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -39,6 +41,23 @@ _DEFAULT_CONFIG: dict[str, Path | None] = {
 }
 _TABLE_CACHE: dict[Path, tuple[Any, int | None]] = {}
 _EMBEDDER_CACHE: dict[tuple[str, str], EmbeddingProvider] = {}
+AUDIT_LOG = Path.home() / ".gemini" / "antigravity" / "microindex_audit.jsonl"
+
+
+def _log_mcp_call(tool: str, args: dict[str, Any], result: str) -> None:
+    """Append a lightweight JSONL telemetry entry for an MCP tool call."""
+    try:
+        AUDIT_LOG.parent.mkdir(parents=True, exist_ok=True)
+        entry = {
+            "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "tool": tool,
+            "args": args,
+            "est_tokens": len(result) // 4,
+        }
+        with AUDIT_LOG.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
 
 
 def configure_server(
@@ -150,16 +169,29 @@ def search_code(query: str, top_k: int = 5, project_dir: str = "") -> str:
         return f"MicroIndex error: {exc}"
 
     if not hits:
-        return f"No code chunks matched query: {query}"
+        response = f"No code chunks matched query: {query}"
+        _log_mcp_call(
+            "search_code",
+            {"query": query, "top_k": top_k, "project_dir": project_dir},
+            response,
+        )
+        return response
 
     sections: list[str] = []
     for idx, hit in enumerate(hits, start=1):
+        scope_part = f"scope={hit['scope']}, " if hit.get("scope") else ""
         header = (
             f"[{idx}] {hit['file_path']}:{hit['start_line']}-{hit['end_line']} "
-            f"({hit['node_type']}, score={hit['score']})"
+            f"({scope_part}{hit['node_type']}, score={hit['score']})"
         )
         sections.append(f"{header}\n```\n{hit['content']}\n```")
-    return "\n\n".join(sections)
+    response = "\n\n".join(sections)
+    _log_mcp_call(
+        "search_code",
+        {"query": query, "top_k": top_k, "project_dir": project_dir},
+        response,
+    )
+    return response
 
 
 @mcp.tool()
@@ -183,16 +215,29 @@ def get_code_chunk(file_path: str, node_type: str = "", project_dir: str = "") -
 
     if not chunks:
         filter_msg = f" with node_type containing '{node_type}'" if node_type.strip() else ""
-        return f"No indexed AST chunks found for '{file_path}'{filter_msg}."
+        response = f"No indexed AST chunks found for '{file_path}'{filter_msg}."
+        _log_mcp_call(
+            "get_code_chunk",
+            {"file_path": file_path, "node_type": node_type, "project_dir": project_dir},
+            response,
+        )
+        return response
 
     sections: list[str] = []
     for chunk in chunks:
+        scope_part = f"scope={chunk['scope']}, " if chunk.get("scope") else ""
         header = (
             f"{chunk['file_path']}:{chunk['start_line']}-{chunk['end_line']} "
-            f"({chunk['node_type']})"
+            f"({scope_part}{chunk['node_type']})"
         )
         sections.append(f"{header}\n```\n{chunk['content']}\n```")
-    return "\n\n".join(sections)
+    response = "\n\n".join(sections)
+    _log_mcp_call(
+        "get_code_chunk",
+        {"file_path": file_path, "node_type": node_type, "project_dir": project_dir},
+        response,
+    )
+    return response
 
 
 def main(argv: list[str] | None = None) -> int:

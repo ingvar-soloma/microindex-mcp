@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -15,12 +16,17 @@ from typing import Any
 
 import lancedb
 
+from src.config_indexer import extract_config_chunks, is_env_file, is_safe_config_file
 from src.embeddings import EmbeddingProvider, create_embedding_provider
 from src.languages.registry import get_extractor
+from src.repo_map import generate_repo_map
 
 TABLE_NAME = "code_chunks"
 DEFAULT_MAX_CHARS = 1500
-STATE_VERSION = 1
+STATE_VERSION = 2
+
+_CAMEL_BOUNDARY_RE = re.compile(r"([a-z0-9])([A-Z])|([A-Z]+)([A-Z][a-z])")
+_TOKEN_RE = re.compile(r"[A-Za-z0-9_./:-]+")
 
 IGNORED_DIRS: frozenset[str] = frozenset(
     {
@@ -85,15 +91,40 @@ def _is_ignored_dir(dir_name: str) -> bool:
     return dir_name in IGNORED_DIRS or dir_name.startswith(".")
 
 
-def _has_ignored_part(rel_path: Path) -> bool:
+def _has_ignored_part(rel_path: Path, *, allow_dot_file: bool = False) -> bool:
     for part in rel_path.parts[:-1]:
         if _is_ignored_dir(part):
             return True
+    if allow_dot_file:
+        return False
     return rel_path.name.startswith(".")
 
 
-def discover_source_files(project_dir: Path) -> list[Path]:
-    """Walk project_dir returning sorted supported source files, respecting .gitignore when present."""
+def _is_indexable_file(
+    full_path: Path,
+    rel_path: Path,
+    *,
+    include_configs: bool,
+    include_env: bool,
+) -> bool:
+    if not full_path.is_file():
+        return False
+    if include_env and is_env_file(full_path):
+        return True
+    if include_configs and is_safe_config_file(full_path, rel_path):
+        return True
+    if rel_path.name.startswith("."):
+        return False
+    return get_extractor(full_path) is not None
+
+
+def discover_source_files(
+    project_dir: Path,
+    *,
+    include_configs: bool = True,
+    include_env: bool = False,
+) -> list[Path]:
+    """Walk project_dir returning sorted supported source & config files, respecting .gitignore."""
     try:
         proc = subprocess.run(
             ["git", "-C", str(project_dir), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
@@ -110,11 +141,15 @@ def discover_source_files(project_dir: Path) -> list[Path]:
             if not raw_rel:
                 continue
             rel = Path(raw_rel)
-            if _has_ignored_part(rel):
+            if _has_ignored_part(rel, allow_dot_file=True):
                 continue
             full_path = project_dir / rel
-            if full_path.is_file() and get_extractor(full_path) is not None:
+            if _is_indexable_file(full_path, rel, include_configs=include_configs, include_env=include_env):
                 files.append(full_path)
+        if include_env:
+            for candidate in project_dir.iterdir():
+                if candidate.is_file() and is_env_file(candidate):
+                    files.append(candidate)
         return sorted(set(files))
 
     files = []
@@ -122,16 +157,56 @@ def discover_source_files(project_dir: Path) -> list[Path]:
         dirs[:] = sorted(d for d in dirs if not _is_ignored_dir(d))
         root_path = Path(root)
         for fname in sorted(filenames):
-            if fname.startswith("."):
-                continue
             full_path = root_path / fname
-            if get_extractor(full_path) is not None:
+            rel = full_path.relative_to(project_dir)
+            if _is_indexable_file(full_path, rel, include_configs=include_configs, include_env=include_env):
                 files.append(full_path)
-    return files
+    return sorted(set(files))
 
 
-def _compute_chunk_hash(rel_path: str, content: str) -> str:
-    payload = f"{rel_path}:{content}".encode("utf-8")
+def tokenize_for_fts(text: str) -> str:
+    """Expand camelCase, snake_case, and dot.case identifiers for BM25 FTS matching."""
+    tokens: list[str] = []
+    for raw in _TOKEN_RE.findall(text):
+        tokens.append(raw)
+        camel_split = _CAMEL_BOUNDARY_RE.sub(
+            lambda m: f"{m.group(1) or m.group(3)} {m.group(2) or m.group(4)}",
+            raw,
+        )
+        parts = re.split(r"[_./:-]+|\s+", camel_split)
+        for part in parts:
+            lowered = part.strip().lower()
+            if lowered and lowered != raw.lower():
+                tokens.append(lowered)
+    return " ".join(tokens)
+
+
+def build_fts_text(
+    file_path: str,
+    content: str,
+    scope: str = "",
+    node_type: str = "",
+) -> str:
+    """Build normalized FTS text combining path, scope, node type, and split code tokens."""
+    header = " ".join(part for part in (file_path, scope, node_type) if part)
+    return tokenize_for_fts(f"{header}\n{content}")
+
+
+def _ensure_fts_index(table: Any) -> None:
+    """Create or refresh the native LanceDB FTS index on fts_text."""
+    try:
+        from lancedb.index import FTS
+
+        table.create_index("fts_text", config=FTS(), replace=True)
+    except Exception:
+        try:
+            table.create_fts_index("fts_text", use_tantivy=False, replace=True)
+        except Exception:
+            pass
+
+
+def _compute_chunk_hash(rel_path: str, content: str, scope: str = "") -> str:
+    payload = f"{rel_path}:{scope}:{content}".encode("utf-8")
     return hashlib.sha256(payload).hexdigest()
 
 
@@ -198,8 +273,11 @@ def update_index(
     model: str | None = None,
     embedder: EmbeddingProvider | None = None,
     rebuild: bool = False,
+    include_configs: bool = True,
+    include_env: bool = False,
+    generate_map: bool = False,
 ) -> IndexStats:
-    """Scan project_dir, extract AST chunks, and incrementally sync changes to LanceDB."""
+    """Scan project_dir, extract AST & config chunks, and incrementally sync to LanceDB."""
     t0 = time.perf_counter()
     resolved_project = resolve_project_dir(project_dir)
     if not resolved_project.is_dir():
@@ -215,12 +293,13 @@ def update_index(
     db = lancedb.connect(str(resolved_db))
     table = None if rebuild else _open_table_or_none(db, TABLE_NAME)
 
-    # Force clean rebuild if provider/model changed so vector dimensions always stay consistent.
+    # Force clean rebuild if schema version, provider, or model changed.
     if (
         table is not None
         and prev_state
         and (
-            prev_state.get("provider") != active_embedder.provider_name
+            prev_state.get("version") != STATE_VERSION
+            or prev_state.get("provider") != active_embedder.provider_name
             or prev_state.get("model") != active_embedder.model_name
         )
     ):
@@ -231,16 +310,24 @@ def update_index(
         prev_state.get("chunks", {}) if table is not None else {}
     )
 
-    source_files = discover_source_files(resolved_project)
+    source_files = discover_source_files(
+        resolved_project,
+        include_configs=include_configs,
+        include_env=include_env,
+    )
     languages_indexed: dict[str, int] = {}
 
     desired_records: dict[str, dict[str, Any]] = {}
     for file_path in source_files:
-        extractor = get_extractor(file_path)
-        if extractor is None:
-            continue
         rel_path = file_path.relative_to(resolved_project).as_posix()
-        ext = file_path.suffix.lower()
+        rel_obj = Path(rel_path)
+        env_flag = include_env and is_env_file(file_path)
+        config_flag = include_configs and is_safe_config_file(file_path, rel_obj)
+        extractor = None if (env_flag or config_flag) else get_extractor(file_path)
+        if not env_flag and not config_flag and extractor is None:
+            continue
+
+        ext = file_path.suffix.lower() or file_path.name.lower()
         languages_indexed[ext] = languages_indexed.get(ext, 0) + 1
 
         try:
@@ -248,10 +335,21 @@ def update_index(
         except OSError:
             continue
 
-        extracted = extractor.extract(source, file_path=rel_path, max_chars=max_chars)
+        if env_flag or config_flag:
+            extracted = extract_config_chunks(
+                source,
+                file_path=rel_path,
+                max_chars=max_chars,
+                is_real_env=env_flag,
+            )
+        else:
+            assert extractor is not None
+            extracted = extractor.extract(source, file_path=rel_path, max_chars=max_chars)
+
         seen_hashes_in_file: dict[str, int] = {}
         for chunk in extracted:
-            chunk_hash = _compute_chunk_hash(rel_path, chunk.content)
+            scope = getattr(chunk, "scope", "") or ""
+            chunk_hash = _compute_chunk_hash(rel_path, chunk.content, scope=scope)
             dup_idx = seen_hashes_in_file.get(chunk_hash, 0)
             seen_hashes_in_file[chunk_hash] = dup_idx + 1
 
@@ -266,6 +364,8 @@ def update_index(
                 "file_path": rel_path,
                 "content": chunk.content,
                 "node_type": chunk.node_type,
+                "scope": scope,
+                "fts_text": build_fts_text(rel_path, chunk.content, scope=scope, node_type=chunk.node_type),
                 "start_line": int(chunk.start_line),
                 "end_line": int(chunk.end_line),
             }
@@ -289,9 +389,11 @@ def update_index(
             prev_chunks[cid].get("start_line") != desired_records[cid]["start_line"]
             or prev_chunks[cid].get("end_line") != desired_records[cid]["end_line"]
             or prev_chunks[cid].get("node_type") != desired_records[cid]["node_type"]
+            or prev_chunks[cid].get("scope", "") != desired_records[cid]["scope"]
         )
     )
 
+    index_mutated = False
     if table is not None and to_update_meta_ids:
         existing_vectors = _fetch_vectors_by_ids(table, to_update_meta_ids)
         meta_rows: list[dict[str, Any]] = []
@@ -309,6 +411,8 @@ def update_index(
                     "file_path": rec["file_path"],
                     "content": rec["content"],
                     "node_type": rec["node_type"],
+                    "scope": rec["scope"],
+                    "fts_text": rec["fts_text"],
                     "start_line": rec["start_line"],
                     "end_line": rec["end_line"],
                     "vector": vec,
@@ -317,6 +421,7 @@ def update_index(
         if meta_replaced_ids:
             _delete_ids(table, meta_replaced_ids)
             table.add(meta_rows)
+            index_mutated = True
         to_add_ids.sort()
 
     unchanged_count = len(desired_ids) - len(to_add_ids)
@@ -330,6 +435,7 @@ def update_index(
 
     if table is not None and to_delete_ids:
         _delete_ids(table, to_delete_ids)
+        index_mutated = True
 
     if to_add_ids:
         # Remove any modified IDs before inserting updated vectors.
@@ -338,7 +444,11 @@ def update_index(
             _delete_ids(table, existing_modified)
 
         texts_to_embed = [
-            f"File: {desired_records[cid]['file_path']}\n{desired_records[cid]['content']}"
+            (
+                f"File: {desired_records[cid]['file_path']}\n"
+                + (f"Scope: {desired_records[cid]['scope']}\n" if desired_records[cid]["scope"] else "")
+                + f"{desired_records[cid]['content']}"
+            )
             for cid in to_add_ids
         ]
         vectors: list[list[float]] = []
@@ -362,6 +472,8 @@ def update_index(
                 "file_path": desired_records[cid]["file_path"],
                 "content": desired_records[cid]["content"],
                 "node_type": desired_records[cid]["node_type"],
+                "scope": desired_records[cid]["scope"],
+                "fts_text": desired_records[cid]["fts_text"],
                 "start_line": desired_records[cid]["start_line"],
                 "end_line": desired_records[cid]["end_line"],
                 "vector": vector,
@@ -373,6 +485,7 @@ def update_index(
             table = db.create_table(TABLE_NAME, data=rows, mode="overwrite")
         else:
             table.add(rows)
+        index_mutated = True
     elif table is None and not desired_records:
         # Empty project edge case: drop any stale table on rebuild so old chunks do not linger.
         if rebuild:
@@ -380,6 +493,9 @@ def update_index(
                 db.drop_table(TABLE_NAME)
             except Exception:
                 pass
+
+    if table is not None and index_mutated and desired_records:
+        _ensure_fts_index(table)
 
     next_state = {
         "version": STATE_VERSION,
@@ -390,6 +506,7 @@ def update_index(
                 "hash": rec["hash"],
                 "file_path": rec["file_path"],
                 "node_type": rec["node_type"],
+                "scope": rec["scope"],
                 "start_line": rec["start_line"],
                 "end_line": rec["end_line"],
             }
@@ -398,7 +515,15 @@ def update_index(
     }
     _save_state(resolved_state, next_state)
 
+    if generate_map:
+        generate_repo_map(resolved_project, list(desired_records.values()))
+
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+    print(
+        f"[microindex] Indexing completed in {elapsed_ms / 1000.0:.2f}s ({elapsed_ms:.0f} ms).",
+        file=sys.stderr,
+        flush=True,
+    )
     return IndexStats(
         project_dir=str(resolved_project),
         db_dir=str(resolved_db),
@@ -424,7 +549,7 @@ def search_index(
     embedder: EmbeddingProvider | None = None,
     table: Any | None = None,
 ) -> list[dict[str, Any]]:
-    """Run cosine vector similarity search against the LanceDB code_chunks table."""
+    """Run hybrid (BM25 FTS + cosine vector + RRF) search with vector fallback."""
     if not query.strip():
         return []
 
@@ -451,21 +576,40 @@ def search_index(
             model=resolved_model,
         )
 
+    limit = max(1, int(top_k))
     query_vec = active_embedder.embed([query])[0]
-    raw_rows = table.search(query_vec).metric("cosine").limit(max(1, int(top_k))).to_list()
+    fts_query = tokenize_for_fts(query)
+
+    used_hybrid = False
+    try:
+        raw_rows = (
+            table.search(query_type="hybrid")
+            .vector(query_vec)
+            .text(fts_query or query)
+            .limit(limit)
+            .to_list()
+        )
+        used_hybrid = True
+    except Exception:
+        raw_rows = table.search(query_vec).metric("cosine").limit(limit).to_list()
 
     results: list[dict[str, Any]] = []
     for row in raw_rows:
-        distance = float(row.get("_distance", 0.0))
+        if used_hybrid and "_relevance_score" in row:
+            score = round(float(row["_relevance_score"]), 4)
+        else:
+            distance = float(row.get("_distance", 0.0))
+            score = round(max(0.0, 1.0 - distance), 4)
         results.append(
             {
                 "id": row["id"],
                 "file_path": row["file_path"],
                 "content": row["content"],
                 "node_type": row["node_type"],
+                "scope": str(row.get("scope") or ""),
                 "start_line": int(row["start_line"]),
                 "end_line": int(row["end_line"]),
-                "score": round(max(0.0, 1.0 - distance), 4),
+                "score": score,
             }
         )
     return results
@@ -516,6 +660,7 @@ def get_file_chunks(
                 "file_path": row["file_path"],
                 "content": row["content"],
                 "node_type": row_type,
+                "scope": str(row.get("scope") or ""),
                 "start_line": int(row["start_line"]),
                 "end_line": int(row["end_line"]),
             }
@@ -565,6 +710,21 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Drop existing LanceDB table and rebuild the index from scratch.",
     )
+    parser.add_argument(
+        "--no-configs",
+        action="store_true",
+        help="Disable indexing of safe configuration files (.env.example, YAML, TOML).",
+    )
+    parser.add_argument(
+        "--include-env",
+        action="store_true",
+        help="Index real .env files with zero-trust value redaction (***REDACTED***).",
+    )
+    parser.add_argument(
+        "--generate-map",
+        action="store_true",
+        help="Generate a compact .microindex/REPO_MAP.md macro-map after indexing.",
+    )
 
     args = parser.parse_args(argv)
     stats = update_index(
@@ -575,6 +735,9 @@ def main(argv: list[str] | None = None) -> int:
         provider=args.provider,
         model=args.model,
         rebuild=args.rebuild,
+        include_configs=not args.no_configs,
+        include_env=args.include_env,
+        generate_map=args.generate_map,
     )
     print(json.dumps(asdict(stats), indent=2), file=sys.stdout)
     return 0

@@ -18,6 +18,7 @@ class CodeChunk:
     node_type: str
     start_line: int  # 1-indexed inclusive
     end_line: int    # 1-indexed inclusive
+    scope: str = ""
 
 
 class BaseLanguageExtractor(ABC):
@@ -79,6 +80,39 @@ class TreeSitterExtractor(BaseLanguageExtractor):
     def _slice_node_text(source_bytes: bytes, node: Node) -> str:
         return source_bytes[node.start_byte : node.end_byte].decode("utf-8", errors="replace")
 
+    @staticmethod
+    def _extract_node_name(source_bytes: bytes, node: Node) -> str:
+        """Return the identifier name of a major AST definition node, if present."""
+        for field in ("name", "declarator"):
+            child = node.child_by_field_name(field)
+            if child is not None:
+                if child.type in ("identifier", "type_identifier", "property_identifier", "name"):
+                    return source_bytes[child.start_byte : child.end_byte].decode("utf-8", errors="replace").strip()
+                nested = child.child_by_field_name("name") or child.child_by_field_name("declarator")
+                if nested is not None:
+                    text = source_bytes[nested.start_byte : nested.end_byte].decode("utf-8", errors="replace").strip()
+                    if text and len(text) <= 80:
+                        return text
+        for child in node.children:
+            if child.type in ("identifier", "type_identifier", "property_identifier", "name"):
+                text = source_bytes[child.start_byte : child.end_byte].decode("utf-8", errors="replace").strip()
+                if text and len(text) <= 80:
+                    return text
+        return ""
+
+    def _extract_scope(self, source_bytes: bytes, node: Node) -> str:
+        """Build a compact 'Class::method' AST scope passport from enclosing definition nodes."""
+        parts: list[str] = []
+        current: Node | None = node
+        while current is not None:
+            if _is_major_definition(current.type):
+                name = self._extract_node_name(source_bytes, current)
+                if name and (not parts or parts[-1] != name):
+                    parts.append(name)
+            current = current.parent
+        parts.reverse()
+        return "::".join(parts)
+
     def _split_oversized_leaf(
         self,
         text: str,
@@ -86,6 +120,7 @@ class TreeSitterExtractor(BaseLanguageExtractor):
         node_type: str,
         base_start_line: int,
         max_chars: int,
+        scope: str = "",
     ) -> list[CodeChunk]:
         """Fallback line-safe splitter for single AST leaves exceeding max_chars."""
         lines = text.splitlines(keepends=True)
@@ -108,6 +143,7 @@ class TreeSitterExtractor(BaseLanguageExtractor):
                                 node_type=self._format_node_type(node_type),
                                 start_line=chunk_start,
                                 end_line=current_line - 1,
+                                scope=scope,
                             )
                         )
                     buf = []
@@ -123,6 +159,7 @@ class TreeSitterExtractor(BaseLanguageExtractor):
                                 node_type=self._format_node_type(node_type),
                                 start_line=current_line,
                                 end_line=current_line,
+                                scope=scope,
                             )
                         )
                 current_line += 1
@@ -139,6 +176,7 @@ class TreeSitterExtractor(BaseLanguageExtractor):
                             node_type=self._format_node_type(node_type),
                             start_line=chunk_start,
                             end_line=current_line - 1,
+                            scope=scope,
                         )
                     )
                 buf = [line]
@@ -159,6 +197,7 @@ class TreeSitterExtractor(BaseLanguageExtractor):
                         node_type=self._format_node_type(node_type),
                         start_line=chunk_start,
                         end_line=current_line - 1,
+                        scope=scope,
                     )
                 )
         return chunks
@@ -184,6 +223,7 @@ class TreeSitterExtractor(BaseLanguageExtractor):
             merged_text = source_bytes[buf_start_byte:buf_end_byte].decode("utf-8", errors="replace")
             if merged_text.strip():
                 node_type = buf_nodes[0].type if len(buf_nodes) == 1 else f"{buf_nodes[0].type}_group"
+                scope = self._extract_scope(source_bytes, buf_nodes[0])
                 chunks.append(
                     CodeChunk(
                         file_path=file_path,
@@ -191,6 +231,7 @@ class TreeSitterExtractor(BaseLanguageExtractor):
                         node_type=self._format_node_type(node_type),
                         start_line=buf_start_line + 1 + self._line_offset,
                         end_line=buf_end_line + 1 + self._line_offset,
+                        scope=scope,
                     )
                 )
             buf_nodes = []
@@ -239,6 +280,7 @@ class TreeSitterExtractor(BaseLanguageExtractor):
                             node_type=node.type,
                             base_start_line=node.start_point[0] + 1 + self._line_offset,
                             max_chars=max_chars,
+                            scope=self._extract_scope(source_bytes, node),
                         )
                     )
                 continue
@@ -253,6 +295,7 @@ class TreeSitterExtractor(BaseLanguageExtractor):
                         node_type=self._format_node_type(node.type),
                         start_line=node.start_point[0] + 1 + self._line_offset,
                         end_line=node.end_point[0] + 1 + self._line_offset,
+                        scope=self._extract_scope(source_bytes, node),
                     )
                 )
                 continue

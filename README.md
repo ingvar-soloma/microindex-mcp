@@ -256,6 +256,21 @@ Adding Go, Rust, Java, C#, Ruby, or Kotlin takes ~15 lines of Python:
 
 ---
 
+## How MicroIndex Compares (Architecture Matrix)
+
+Different tools optimize for different parts of the AI coding workflow. Here is an honest architectural comparison:
+
+| Approach / Tool | Retrieval Mechanism | Index Cost & Latency | Privacy / Cost per Query | Best Fit / Trade-offs |
+| --- | --- | --- | --- | --- |
+| **`microindex-mcp`** *(This repo)* | Local Tree-sitter AST + LanceDB Hybrid (`BM25 FTS` + `Dense` + `RRF`) + `AGENT_RULES.md` | Fast incremental CPU index; **~10–25 ms** warm query | **100% local**, \$0/query | Cross-stack (`PHP ↔ Vue ↔ Python`) retrieval & 76–90%+ token savings vs `rg`; requires initial index build |
+| **`ast-grep` (`sg`)** | Indexless structural AST pattern matching | Zero index; **fast CLI scan** | **100% local**, \$0/query | Exact syntactic refactors & pattern queries; no semantic/natural-language search |
+| **`endean-eng/tokenme`** | Static declarative `TOKENME.txt` map (no MCP server) | Manual / generated static file | **100% local**, \$0/query | Great for mixed repos (PDFs/schemas/docs); scales worse across thousands of methods |
+| **`can1357/jegrep`** | Indexless on-the-fly search via System-1 LLM judge | Zero index; **LLM-latency** per query | Calls external/local LLM per search | Zero index maintenance; higher per-query cost/latency and sensitive to synonyms |
+| **`code-review-graph`** | Static call-graph stored in SQLite | Local graph build | **100% local**, \$0/query | Ideal for PR *blast-radius* analysis; blind to cross-stack HTTP/API boundaries |
+| **`codemesh.cloud`** | Managed cloud code-graph SaaS | Cloud sync required | **\$5–\$24/seat/mo**; code leaves machine | Turnkey hosted team graph; requires uploading source code to third-party cloud |
+
+---
+
 ## Roadmap
 
 - **`v1.0-lite` (Current):** Local Tree-sitter AST chunking + LanceDB dense vector search + `AGENT_RULES.md`.

@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Global wrapper for `make ag-check-chat` (default: 5 recent chats).
+# Usage:
+#   mi-check-chat           # checks 5 recent chats
+#   mi-check-chat 3         # checks 3 recent chats
+#   mi-check-chat N=5       # checks 5 recent chats
+#   mi-check-chat --limit 2 # forwards flags to tools.ag_analytics --check-active
+set -euo pipefail
+
+SOURCE="${BASH_SOURCE[0]}"
+while [ -L "$SOURCE" ]; do
+  DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
+  TARGET="$(readlink "$SOURCE")"
+  case "$TARGET" in
+    /*) SOURCE="$TARGET" ;;
+    *)  SOURCE="$DIR/$TARGET" ;;
+  esac
+done
+
+REPO_DIR="$(cd -P "$(dirname "$SOURCE")/.." && pwd)"
+PY="$REPO_DIR/.venv/bin/python"
+if [ ! -x "$PY" ]; then
+  PY="$(command -v python3)"
+fi
+
+export PYTHONPATH="$REPO_DIR${PYTHONPATH:+:$PYTHONPATH}"
+
+if [ $# -eq 0 ]; then
+  exec "$PY" -u -m tools.ag_analytics --check-active --limit 5
+elif [[ "$1" =~ ^[0-9]+$ ]]; then
+  LIMIT="$1"
+  shift
+  exec "$PY" -u -m tools.ag_analytics --check-active --limit "$LIMIT" "$@"
+elif [[ "$1" =~ ^N=([0-9]+)$ ]]; then
+  LIMIT="${BASH_REMATCH[1]}"
+  shift
+  exec "$PY" -u -m tools.ag_analytics --check-active --limit "$LIMIT" "$@"
+else
+  exec "$PY" -u -m tools.ag_analytics --check-active "$@"
+fi

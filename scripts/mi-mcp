@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Global wrapper for tools/mcp_profile.py (can be symlinked into ~/.local/bin/mi-mcp).
+set -euo pipefail
+
+SOURCE="${BASH_SOURCE[0]}"
+while [ -L "$SOURCE" ]; do
+  DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
+  TARGET="$(readlink "$SOURCE")"
+  case "$TARGET" in
+    /*) SOURCE="$TARGET" ;;
+    *)  SOURCE="$DIR/$TARGET" ;;
+  esac
+done
+
+REPO_DIR="$(cd -P "$(dirname "$SOURCE")/.." && pwd)"
+
+if [ -x "$REPO_DIR/.venv/bin/python" ]; then
+  PY="$REPO_DIR/.venv/bin/python"
+else
+  PY="$(command -v python3)"
+fi
+
+exec "$PY" -u "$REPO_DIR/tools/mcp_profile.py" "$@"

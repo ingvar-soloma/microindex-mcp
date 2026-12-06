@@ -195,6 +195,20 @@ make bench-repo TARGET=/path/to/your-project COUNT=10 GEN_PROVIDER=ollama GEN_MO
 
 > **Privacy Warning:** Using cloud LLM providers (`GEN_PROVIDER=openai` or `GEN_PROVIDER=gemini`) sends sampled commit messages and diff snippets to that external API (an interactive confirmation prompt is shown before any request). For private/NDA repositories, use `offline-template` (default) or `ollama`.
 
+### 4. End-to-End Task Benchmark (`pass@1` + Session Tokens)
+
+Measure real multi-file task completion (`pass@1`, total session tokens, peak context, turns, wall-clock time, and estimated USD) comparing **`rg + Targeted (±30L)`** against **`microindex-mcp`** across clean, isolated `git worktree` checkouts (covering 4 multi-file code tasks and 3 AST-blind-spot config/doc/schema tasks):
+
+```bash
+# Offline dry-run smoke test ($0 API cost)
+make e2e-eval E2E_AGENT_PROVIDER=mock E2E_REPEATS=1
+
+# Live evaluation with Gemini / OpenAI / Anthropic / Ollama
+GEMINI_API_KEY=... make e2e-eval E2E_AGENT_PROVIDER=gemini
+```
+
+See [`docs/e2e-eval.md`](docs/e2e-eval.md) for all agent providers, `E2E_*` Makefile variables, CLI flags, and the custom task JSON schema.
+
 ---
 
 ## AI & Embedding Providers

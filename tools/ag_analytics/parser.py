@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import re
+import sqlite3
 from collections import Counter
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -406,6 +408,65 @@ def list_recent_conv_ids(limit: int, brain_dir: Path = BRAIN_DIR) -> list[str]:
     files = list(brain_dir.glob("*/.system_generated/logs/transcript.jsonl"))
     files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
     return [f.parts[-4] for f in files[:limit]]
+
+
+def _truncate_single_line(text: str, max_len: int = 100) -> str:
+    """Collapse internal whitespace to a single line and truncate with ellipsis."""
+    cleaned = " ".join(text.split())
+    if len(cleaned) <= max_len:
+        return cleaned
+    if max_len >= 4:
+        return cleaned[: max_len - 3].rstrip() + "..."
+    return cleaned[:max_len]
+
+
+def load_chat_titles(
+    conv_ids: Sequence[str],
+    db_path: Path | None = None,
+    max_len: int = 100,
+) -> dict[str, str]:
+    """Batch-load human-readable chat titles from Antigravity's conversation_summaries.db."""
+    unique_ids = list(dict.fromkeys(cid for cid in conv_ids if cid))
+    if not unique_ids:
+        return {}
+
+    target_db = db_path if db_path is not None else (BRAIN_DIR.parent / "conversation_summaries.db")
+    if not target_db.is_file():
+        return {}
+
+    con: sqlite3.Connection | None = None
+    try:
+        con = sqlite3.connect(f"{target_db.resolve().as_uri()}?mode=ro", uri=True, timeout=1.0)
+        placeholders = ",".join("?" for _ in unique_ids)
+        rows = con.execute(
+            f"SELECT conversation_id, title, preview FROM conversation_summaries "
+            f"WHERE conversation_id IN ({placeholders})",
+            unique_ids,
+        ).fetchall()
+    except (sqlite3.Error, OSError):
+        return {}
+    finally:
+        if con is not None:
+            con.close()
+
+    titles: dict[str, str] = {}
+    for conv_id, title, preview in rows:
+        raw = str(title or "").strip() or str(preview or "").strip()
+        if raw:
+            titles[str(conv_id)] = _truncate_single_line(raw, max_len=max_len)
+    return titles
+
+
+def resolve_chat_title(
+    stats: ConversationStats,
+    titles: Mapping[str, str] | None = None,
+    max_len: int = 100,
+) -> str:
+    """Resolve chat title from summaries DB, falling back to prompt_preview or '(untitled)'."""
+    candidate = (titles or {}).get(stats.conv_id, "").strip() or stats.prompt_preview.strip()
+    if candidate:
+        return _truncate_single_line(candidate, max_len=max_len)
+    return "(untitled)"
 
 
 def resolve_tool_invocation(call: dict[str, Any], step_index: int) -> ToolInvocation:

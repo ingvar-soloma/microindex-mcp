@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import json
+import os
+import sqlite3
 from datetime import date
 from pathlib import Path
 
+import tools.ag_analytics.cli as ag_cli
+import tools.ag_analytics.parser as ag_parser
 from tools.ag_analytics.batch import (
     compare_before_date,
     compare_with_baseline,
@@ -21,7 +25,7 @@ from tools.ag_analytics.metrics import (
     check_active_threshold,
     compute_rule_regression_metrics,
 )
-from tools.ag_analytics.parser import parse_conversation
+from tools.ag_analytics.parser import load_chat_titles, parse_conversation, resolve_chat_title
 from tools.ag_analytics.pricing import get_model_pricing, is_known_model, normalize_model_name
 
 
@@ -451,6 +455,7 @@ def test_check_active_threshold_exit_codes_and_cost_banner(tmp_path: Path, capsy
     assert rc == 3
     out = capsys.readouterr().out
     assert "[CLOSE CHAT NOW]" in out
+    assert "  Chat: Initial goal" in out
     assert "Next 10 reqs est." in out
     assert "make ag-handoff" in out
 
@@ -574,3 +579,93 @@ def test_rule_regression_baseline_and_compare_before(tmp_path: Path, capsys):
     assert "< 2026-12-05" in out_date
     assert ">= 2026-12-05" in out_date
     assert "IMPROVED" in out_date
+
+
+def test_load_chat_titles_from_sqlite_and_fallback(tmp_path: Path):
+    db_path = tmp_path / "conversation_summaries.db"
+    assert load_chat_titles(["c1"], db_path=db_path) == {}
+
+    con = sqlite3.connect(db_path)
+    try:
+        con.execute(
+            "CREATE TABLE conversation_summaries "
+            "(conversation_id TEXT PRIMARY KEY, title TEXT, preview TEXT)"
+        )
+        con.execute(
+            "INSERT INTO conversation_summaries VALUES (?, ?, ?)",
+            ("c1", "Explicit Chat Title", "Preview text"),
+        )
+        con.execute(
+            "INSERT INTO conversation_summaries VALUES (?, ?, ?)",
+            ("c2", "", "  Fallback\npreview   title  "),
+        )
+        con.commit()
+    finally:
+        con.close()
+
+    titles = load_chat_titles(["c1", "c2", "missing"], db_path=db_path)
+    assert titles == {
+        "c1": "Explicit Chat Title",
+        "c2": "Fallback preview title",
+    }
+
+    t_path = _make_simple_transcript(tmp_path / "t.jsonl", peak_ctx=20_000, reqs=2)
+    stats = parse_conversation(str(t_path))
+    assert resolve_chat_title(stats, titles) == "Initial goal"
+    stats.prompt_preview = ""
+    assert resolve_chat_title(stats, titles) == "(untitled)"
+
+
+def test_check_active_multiple_recent_chats_and_cap_at_10(tmp_path: Path, monkeypatch, capsys):
+    brain_dir = tmp_path / "brain"
+    db_path = tmp_path / "conversation_summaries.db"
+
+    con = sqlite3.connect(db_path)
+    try:
+        con.execute(
+            "CREATE TABLE conversation_summaries "
+            "(conversation_id TEXT PRIMARY KEY, title TEXT, preview TEXT)"
+        )
+        for i in range(12):
+            cid = f"conv-{i:02d}"
+            t_path = brain_dir / cid / ".system_generated" / "logs" / "transcript.jsonl"
+            peak_ctx = 70_000 if i == 10 else 30_000
+            _make_simple_transcript(t_path, peak_ctx=peak_ctx, reqs=3)
+            mtime = 1_700_000_000 + i * 10
+            os.utime(t_path, (mtime, mtime))
+            if i != 11:
+                con.execute(
+                    "INSERT INTO conversation_summaries VALUES (?, ?, ?)",
+                    (cid, f"Chat Title {i:02d}", ""),
+                )
+        con.commit()
+    finally:
+        con.close()
+
+    monkeypatch.setattr(ag_cli, "BRAIN_DIR", brain_dir)
+    monkeypatch.setattr(ag_parser, "BRAIN_DIR", brain_dir)
+
+    rc_one = cli_main(["--check-active"])
+    assert rc_one == 0
+    out_one = capsys.readouterr().out
+    assert "conv-11" in out_one
+    assert "  Chat: Initial goal" in out_one
+    assert out_one.count("  Chat: ") == 1
+
+    rc_three = cli_main(["--check-active", "--limit", "3"])
+    assert rc_three == 2
+    out_three = capsys.readouterr().out
+    assert out_three.count("  Chat: ") == 3
+    assert "conv-11" in out_three
+    assert "  Chat: Chat Title 10" in out_three
+    assert "  Chat: Chat Title 09" in out_three
+    assert "conv-08" not in out_three
+    assert "\n\n" in out_three
+
+    rc_cap = cli_main(["--check-active", "--limit", "15"])
+    assert rc_cap == 2
+    captured_cap = capsys.readouterr()
+    assert captured_cap.out.count("  Chat: ") == 10
+    assert "conv-02" in captured_cap.out
+    assert "conv-01" not in captured_cap.out
+    assert "limiting to 10" in captured_cap.err

@@ -19,8 +19,17 @@ from .batch import (
 )
 from .html_report import render_batch_html_report, render_session_html_report
 from .metrics import aggregate_batch, check_active_threshold, colorize, status_color_code
-from .parser import BRAIN_DIR, ConversationStats, list_recent_conv_ids, parse_conversation
+from .parser import (
+    BRAIN_DIR,
+    ConversationStats,
+    list_recent_conv_ids,
+    load_chat_titles,
+    parse_conversation,
+    resolve_chat_title,
+)
 from .pricing import normalize_model_name
+
+MAX_CHECK_ACTIVE_CHATS = 10
 
 
 def _filter_stats(
@@ -57,7 +66,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("conv_ids", nargs="*", help="Conversation IDs or paths to transcript.jsonl")
     parser.add_argument("--audit", action="store_true", help="Run fleet-wide batch audit across transcripts")
     parser.add_argument("--latest", "--recent", "--limit", type=int, default=0, help="Inspect N most recent conversations")
-    parser.add_argument("--check-active", action="store_true", help="Quick health check of the active/most recent chat")
+    parser.add_argument(
+        "--check-active",
+        action="store_true",
+        help="Quick health check of the active or up to 10 most recent chats (use with --latest/--limit N)",
+    )
     parser.add_argument("--handoff", action="store_true", help="Generate compact deterministic handoff block for a new chat")
     parser.add_argument("--full-sizes", action="store_true", help="Read transcript_full.jsonl for exact tool response sizes")
     parser.add_argument("--project", type=str, default=None, help="Filter batch audit by project/workspace substring")
@@ -86,24 +99,63 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.check_active:
-        active_ids = list(args.conv_ids)[:1] or list_recent_conv_ids(1, BRAIN_DIR)
+        if args.conv_ids:
+            if args.latest > MAX_CHECK_ACTIVE_CHATS:
+                print(
+                    f"Note: --check-active shows up to {MAX_CHECK_ACTIVE_CHATS} chats; limiting to {MAX_CHECK_ACTIVE_CHATS}.",
+                    file=sys.stderr,
+                )
+            limit = min(args.latest, MAX_CHECK_ACTIVE_CHATS) if args.latest > 0 else MAX_CHECK_ACTIVE_CHATS
+            active_ids = list(args.conv_ids)[:limit]
+        else:
+            requested = args.latest if args.latest > 0 else 1
+            if requested > MAX_CHECK_ACTIVE_CHATS:
+                print(
+                    f"Note: --check-active shows up to {MAX_CHECK_ACTIVE_CHATS} recent chats; limiting to {MAX_CHECK_ACTIVE_CHATS}.",
+                    file=sys.stderr,
+                )
+                requested = MAX_CHECK_ACTIVE_CHATS
+            active_ids = list_recent_conv_ids(requested, BRAIN_DIR)
+
         if not active_ids:
             print("No conversations found.")
             return 1
-        s = parse_conversation(active_ids[0], prefer_full=args.full_sizes)
-        res = check_active_threshold(s)
-        badge = colorize(f"[{res.label}]", status_color_code(res.exit_code))
-        print(
-            f"{badge} {s.conv_id[:8]} ({s.project_name}) — Context at {s.peak_context_tokens // 1000}k "
-            f"({s.requests} reqs, ${s.est_cost_usd:.2f}, MI {s.microindex_adoption_pct:.0f}%): {res.advice}"
+
+        parsed_sessions: list[ConversationStats] = []
+        for target in active_ids:
+            try:
+                parsed_sessions.append(parse_conversation(target, prefer_full=args.full_sizes))
+            except FileNotFoundError as exc:
+                print(f"Warning: {exc}", file=sys.stderr)
+
+        if not parsed_sessions:
+            print("No conversations found.")
+            return 1
+
+        titles = load_chat_titles(
+            [s.conv_id for s in parsed_sessions],
+            db_path=BRAIN_DIR.parent / "conversation_summaries.db",
         )
-        print(f"  Reasons: {'; '.join(res.reasons)}")
-        est_cost_str = colorize(f"~${res.next_10_reqs_est_usd:.3f}", status_color_code(res.exit_code))
-        print(
-            f"  Next 10 reqs est. @ ~{res.current_context_tokens // 1000}k ctx ({res.model}): "
-            f"{est_cost_str}"
-        )
-        return res.exit_code
+        max_exit_code = 0
+        for idx, s in enumerate(parsed_sessions):
+            if idx > 0:
+                print()
+            res = check_active_threshold(s)
+            max_exit_code = max(max_exit_code, res.exit_code)
+            badge = colorize(f"[{res.label}]", status_color_code(res.exit_code))
+            chat_title = resolve_chat_title(s, titles)
+            print(
+                f"{badge} {s.conv_id[:8]} ({s.project_name}) — Context at {s.peak_context_tokens // 1000}k "
+                f"({s.requests} reqs, ${s.est_cost_usd:.2f}, MI {s.microindex_adoption_pct:.0f}%): {res.advice}"
+            )
+            print(f"  Chat: {chat_title}")
+            print(f"  Reasons: {'; '.join(res.reasons)}")
+            est_cost_str = colorize(f"~${res.next_10_reqs_est_usd:.3f}", status_color_code(res.exit_code))
+            print(
+                f"  Next 10 reqs est. @ ~{res.current_context_tokens // 1000}k ctx ({res.model}): "
+                f"{est_cost_str}"
+            )
+        return max_exit_code
 
     if args.audit:
         limit = args.latest or 200

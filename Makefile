@@ -79,6 +79,33 @@ share:
 	fi
 	$(PYTHON) -u benchmarks/share_card.py "$(REPORT)"
 
+# --- E2E Eval (pass@1 + tokens in isolated git worktrees) ---
+
+E2E_TASKS ?= benchmarks/e2e_tasks.json
+E2E_MODES ?= rg,microindex
+E2E_REPEATS ?= 2
+E2E_AGENT_PROVIDER ?= auto
+E2E_AGENT_MODEL ?=
+E2E_TASK_IDS ?=
+E2E_GIT_REF ?= HEAD
+E2E_NO_REPO_MAP ?= 0
+
+.PHONY: e2e-eval
+
+e2e-eval:
+	$(PYTHON) -u benchmarks/run_e2e_eval.py \
+		--project . \
+		--tasks $(E2E_TASKS) \
+		--git-ref $(E2E_GIT_REF) \
+		--modes $(E2E_MODES) \
+		--repeats $(E2E_REPEATS) \
+		--agent-provider $(E2E_AGENT_PROVIDER) \
+		$(if $(E2E_AGENT_MODEL),--agent-model "$(E2E_AGENT_MODEL)",) \
+		$(if $(E2E_TASK_IDS),--task-ids "$(E2E_TASK_IDS)",) \
+		$(if $(filter 1,$(E2E_NO_REPO_MAP)),--no-repo-map,) \
+		--embed-provider $(PROVIDER) \
+		$(if $(MODEL),--embed-model "$(MODEL)",)
+
 # --- Rules & Skills Sync (multi-agent) ---
 
 check-rules:
@@ -90,6 +117,7 @@ sync-rules:
 # --- Antigravity Tools (ag-*) ---
 
 AG_LIMIT ?= $(or $(LIMIT),50)
+AG_CHECK_LIMIT ?= $(or $(LIMIT),$(N),1)
 AG_HTML ?= ag-audit.html
 AG_PROJECT ?=
 AG_MODEL ?=
@@ -111,7 +139,7 @@ ag-audit:
 		--html $(AG_HTML)
 
 ag-check-chat:
-	$(PYTHON) -u -m tools.ag_analytics --check-active
+	$(PYTHON) -u -m tools.ag_analytics --check-active --limit $(AG_CHECK_LIMIT)
 
 ag-handoff:
 	$(PYTHON) -u -m tools.ag_analytics --handoff

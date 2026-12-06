@@ -1,0 +1,60 @@
+{
+  "_description": "Antigravity MCP profiles (~/.gemini/antigravity/mcp_config.json). Copy the desired profile's mcpServers block into your mcp_config.json, or toggle unused servers with \"disabled\": true.",
+  "coding-minimal": {
+    "mcpServers": {
+      "MicroIndex": {
+        "command": "/path/to/microindex-mcp/.venv/bin/python",
+        "args": [
+          "-u",
+          "/path/to/microindex-mcp/src/mcp_server.py"
+        ],
+        "env": {
+          "PYTHONUNBUFFERED": "1",
+          "HF_HUB_OFFLINE": "1"
+        },
+        "disabled": false
+      }
+    }
+  },
+  "full-debug": {
+    "mcpServers": {
+      "MicroIndex": {
+        "command": "/path/to/microindex-mcp/.venv/bin/python",
+        "args": [
+          "-u",
+          "/path/to/microindex-mcp/src/mcp_server.py"
+        ],
+        "env": {
+          "PYTHONUNBUFFERED": "1",
+          "HF_HUB_OFFLINE": "1"
+        },
+        "disabled": false
+      },
+      "chrome-devtools-mcp": {
+        "command": "npx",
+        "args": [
+          "-y",
+          "chrome-devtools-mcp@latest"
+        ],
+        "disabled": false
+      },
+      "postgres": {
+        "command": "npx",
+        "args": [
+          "-y",
+          "@modelcontextprotocol/server-postgres",
+          "postgresql://user:password@localhost:5432/dbname"
+        ],
+        "disabled": false
+      },
+      "context7": {
+        "command": "npx",
+        "args": [
+          "-y",
+          "@upstash/context7-mcp"
+        ],
+        "disabled": false
+      }
+    }
+  }
+}

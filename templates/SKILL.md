@@ -7,29 +7,32 @@ description: 4-step AST-first code discovery runbook using MicroIndex MCP (searc
 
 Execute these 4 steps before analyzing, auditing, writing code, fixing bugs, or proposing architectural changes:
 
-## Step 1: Semantic & Symbol AST Lookup
+## Step 1: Orient & Run Semantic/Symbol AST Lookup
 
-Run `search_code(query="<describe behavior, error, or symbol>", top_k=5)` on the MicroIndex MCP server.
+If `.microindex/REPO_MAP.md` exists, read it once on unfamiliar multi-service repos for high-level module orientation. Then run `search_code(query="<describe behavior, error, symbol, or config key>", top_k=5)` on the MicroIndex MCP server (passing `project_dir` when using a centralized global server).
 
 - Inspect the returned `file_path`, `start_line..end_line`, `node_type`, and `score`.
 - For cross-stack tasks (e.g., frontend component -> backend API -> worker), run 1 focused `search_code` per layer.
 
 ## Step 2: Narrow File Inspection (`get_code_chunk`)
 
-If a promising indexed file (> 120 lines) needs additional context (e.g., another method in the same class or Vue `<template>` + `<script>`):
+If a promising indexed source file (> 120 lines) needs additional context (e.g., another method in the same class or Vue `<template>` + `<script>`):
 
-- Call `get_code_chunk(file_path="<exact/relative/path>", node_type="")` first instead of reading the whole file.
+- Never issue an unbounded full-file `read_file` on indexed source files (`.py`, `.ts`, `.tsx`, `.js`, `.jsx`, `.php`, `.vue`) over 120 lines — always call `get_code_chunk(file_path="<exact/relative/path>", node_type="")` first.
 - Filter with `node_type` (for example `method`, `function`, `class`, or `vue_script`) whenever you only need specific constructs.
-- Small files (≤ 120 lines) and non-indexed files (`.md`, `.json`, `.toml`, `.sh`, `Makefile`) may be read directly.
+- Small files (≤ 120 lines) may be read directly.
 
 ## Step 3: Targeted Line-Range Verification
 
-If you must inspect lines not covered by `get_code_chunk` (e.g., top-level imports/constants) or surrounding context before editing:
+If you must inspect lines not covered by `get_code_chunk` (e.g., top-level imports/constants) or read large non-indexed docs/configs (`.md`, `.json`, `.yml`, `Makefile`):
 
-- For targeted tasks, read **only** the `start_line..end_line` slice (with at most ±10–20 lines of margin).
-- If a task explicitly requires a line-by-line full-file audit and `get_code_chunk` is insufficient, read the file once rather than slicing it into multiple 100-line `read_file` calls.
-- Use targeted `grep` inside that single file only if verifying exact call sites or literals.
+- Pass explicit `start_line..end_line` bounds (with at most ±10–20 lines of margin) instead of dumping entire files into context.
+- Only read a large file in full when the task explicitly requires a complete line-by-line audit (and read it once rather than slicing into multiple 100-line `read_file` calls).
+- Use targeted `grep` inside that single file only after AST search, exclusively to verify exact call sites or literals.
+- Never bypass `***REDACTED***` masks by reading raw `.env` files directly.
 
-## Step 4: Implement & Keep Index Fresh
+## Step 4: Implement Cleanly, Cap Output & Keep Sessions Lean
 
-Make minimal, well-scoped edits based on the verified AST slices. If you add or substantially refactor files, refresh the incremental index (`make index TARGET=<project>`) so subsequent queries stay accurate.
+- Batch multiple edits to the same file into a single multi-edit call rather than issuing serial single-line edits (`>= 4` edits in one turn).
+- Bound `run_command` output (`--quiet`, `-q`, `--tb=short`, `--maxfail=3`, or `| tail -n 50` / `| head -n 60`) so noisy stdout never bloats context.
+- Keep sessions focused (wrap up / handoff before context grows past ~80k tokens), and refresh the incremental index (`make index TARGET=<project>`) after major file additions or refactors.

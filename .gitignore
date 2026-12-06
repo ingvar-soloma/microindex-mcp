@@ -30,3 +30,9 @@ Thumbs.db
 
 # Local private notes & internal roadmaps
 *.local.md
+
+# Generated Antigravity analytics reports
+audit.html
+stats.html
+*.audit.json
+*.audit.csv

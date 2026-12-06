@@ -12,8 +12,9 @@ GEN_PROVIDER ?= offline-template
 GEN_MODEL ?=
 SHARE ?= 0
 REPORT ?=
+DIRS ?= .
 
-.PHONY: setup index bench gen-queries bench-repo share test clean
+.PHONY: setup index map bench gen-queries bench-repo share audit check-chat check-rules sync-rules test clean
 
 setup:
 	@if command -v uv >/dev/null 2>&1; then \
@@ -37,6 +38,13 @@ index:
 		$(if $(DATA_DIR),--db-dir $(DATA_DIR),) \
 		--provider $(PROVIDER) \
 		$(if $(MODEL),--model $(MODEL),)
+
+map:
+	$(PYTHON) -u -m src.indexer --project $(TARGET) \
+		$(if $(DATA_DIR),--db-dir $(DATA_DIR),) \
+		--provider $(PROVIDER) \
+		$(if $(MODEL),--model $(MODEL),) \
+		--generate-map
 
 bench:
 	$(PYTHON) -u benchmarks/run_benchmark.py --project $(TARGET) \
@@ -70,6 +78,18 @@ share:
 		exit 1; \
 	fi
 	$(PYTHON) -u benchmarks/share_card.py "$(REPORT)"
+
+audit:
+	$(PYTHON) -u -m tools.ag_analytics --audit --limit $(or $(LIMIT),50) --full-sizes --html audit.html
+
+check-chat:
+	$(PYTHON) -u -m tools.ag_analytics --check-active
+
+check-rules:
+	$(PYTHON) -u -m tools.sync_rules --global $(DIRS)
+
+sync-rules:
+	$(PYTHON) -u -m tools.sync_rules --global --apply $(DIRS)
 
 test:
 	$(VENV)/bin/pytest -v

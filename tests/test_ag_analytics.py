@@ -6,9 +6,21 @@ import json
 from datetime import date
 from pathlib import Path
 
-from tools.ag_analytics.batch import export_batch_csv, export_batch_json
+from tools.ag_analytics.batch import (
+    compare_before_date,
+    compare_with_baseline,
+    export_batch_csv,
+    export_batch_json,
+    generate_handoff,
+)
+from tools.ag_analytics.cli import main as cli_main
 from tools.ag_analytics.html_report import render_batch_html_report, render_session_html_report
-from tools.ag_analytics.metrics import aggregate_batch, audit_session
+from tools.ag_analytics.metrics import (
+    aggregate_batch,
+    audit_session,
+    check_active_threshold,
+    compute_rule_regression_metrics,
+)
 from tools.ag_analytics.parser import parse_conversation
 from tools.ag_analytics.pricing import get_model_pricing, is_known_model, normalize_model_name
 
@@ -367,3 +379,198 @@ def test_project_detection_ignores_antigravity_internal_paths_and_filenames(tmp_
         ],
     )
     assert parse_conversation(str(t_tool)).project_name == "ingvarsoloma-platform"
+
+
+def _make_simple_transcript(
+    path: Path,
+    *,
+    peak_ctx: int,
+    reqs: int = 2,
+    ts_prefix: str = "2026-12-06T10:00",
+    with_chunk: bool = True,
+    with_full_indexed: bool = False,
+) -> Path:
+    rows: list[dict] = [
+        {
+            "step_index": 0,
+            "source": "USER_EXPLICIT",
+            "type": "USER_INPUT",
+            "created_at": f"{ts_prefix}:00Z",
+            "content": "<USER_REQUEST>\nInitial goal\n</USER_REQUEST>\nActive Workspaces:\n- /home/user/projects/demo-repo",
+        }
+    ]
+    for i in range(1, reqs + 1):
+        tool_calls = []
+        if i == 1:
+            if with_chunk:
+                tool_calls.append(
+                    {
+                        "name": "call_mcp_tool",
+                        "args": {
+                            "ServerName": '"MicroIndex"',
+                            "ToolName": '"get_code_chunk"',
+                            "Arguments": '{"file_path": "app.py"}',
+                        },
+                    }
+                )
+            if with_full_indexed:
+                tool_calls.append(
+                    {
+                        "name": "read_file",
+                        "args": {"Path": '"/home/user/projects/demo-repo/other.py"'},
+                    }
+                )
+        rows.append(
+            {
+                "step_index": i,
+                "source": "MODEL",
+                "type": "PLANNER_RESPONSE",
+                "created_at": f"{ts_prefix}:{i:02d}Z",
+                "model": "gemini-4-hydrogen-medium",
+                "input_tokens": 1000 if i > 1 else peak_ctx,
+                "cache_read_tokens": (peak_ctx - 1000) if i > 1 else 0,
+                "output_tokens": 200,
+                "tool_calls": tool_calls,
+            }
+        )
+    return _write_jsonl(path, rows)
+
+
+def test_check_active_threshold_exit_codes_and_cost_banner(tmp_path: Path, capsys):
+    ok_path = _make_simple_transcript(tmp_path / "ok.jsonl", peak_ctx=40_000, reqs=5)
+    warn_path = _make_simple_transcript(tmp_path / "warn.jsonl", peak_ctx=70_000, reqs=10)
+    crit_ctx_path = _make_simple_transcript(tmp_path / "crit_ctx.jsonl", peak_ctx=85_000, reqs=10)
+    crit_reqs_path = _make_simple_transcript(tmp_path / "crit_reqs.jsonl", peak_ctx=30_000, reqs=46)
+
+    assert check_active_threshold(parse_conversation(str(ok_path))).exit_code == 0
+    assert check_active_threshold(parse_conversation(str(warn_path))).exit_code == 2
+    assert check_active_threshold(parse_conversation(str(crit_ctx_path))).exit_code == 3
+    assert check_active_threshold(parse_conversation(str(crit_reqs_path))).exit_code == 3
+
+    rc = cli_main(["--check-active", str(crit_ctx_path)])
+    assert rc == 3
+    out = capsys.readouterr().out
+    assert "[CLOSE CHAT NOW]" in out
+    assert "Next 10 reqs est." in out
+    assert "make ag-handoff" in out
+
+
+def test_generate_handoff_deterministic_compact(tmp_path: Path, capsys):
+    t_path = _write_jsonl(
+        tmp_path / "transcript.jsonl",
+        [
+            {
+                "step_index": 0,
+                "source": "USER_EXPLICIT",
+                "type": "USER_INPUT",
+                "created_at": "2026-12-06T10:00:00Z",
+                "content": "<USER_REQUEST>\nFirst task\n</USER_REQUEST>\nActive Workspaces:\n- /home/user/projects/microindex-mcp",
+            },
+            {
+                "step_index": 1,
+                "source": "MODEL",
+                "type": "PLANNER_RESPONSE",
+                "created_at": "2026-12-06T10:00:05Z",
+                "model": "gemini-4-hydrogen-medium",
+                "input_tokens": 12000,
+                "cache_read_tokens": 0,
+                "output_tokens": 200,
+                "tool_calls": [
+                    {
+                        "name": "update_steps",
+                        "args": {
+                            "steps": json.dumps(
+                                [
+                                    {"status": "done", "title": "Inspect modules"},
+                                    {"status": "in_progress", "title": "Implement ag-handoff"},
+                                    {"status": "pending", "title": "Update Makefile"},
+                                ]
+                            )
+                        },
+                    },
+                    {
+                        "name": "edit_file",
+                        "args": {"Path": '"/home/user/projects/microindex-mcp/tools/ag_analytics/cli.py"'},
+                    },
+                    {
+                        "name": "run_command",
+                        "args": {"CommandLine": '".venv/bin/pytest -q tests/"'},
+                    },
+                ],
+            },
+            {"step_index": 2, "source": "MODEL", "type": "GENERIC", "content": "ok"},
+            {"step_index": 3, "source": "MODEL", "type": "GENERIC", "content": "ok"},
+            {
+                "step_index": 4,
+                "source": "MODEL",
+                "type": "GENERIC",
+                "content": "Command exited with code 0.\n\n12 passed in 0.5s",
+            },
+            {
+                "step_index": 5,
+                "source": "USER_EXPLICIT",
+                "type": "USER_INPUT",
+                "created_at": "2026-12-06T10:01:00Z",
+                "content": "<USER_REQUEST>\nFinish handoff and regression check\n</USER_REQUEST>",
+            },
+        ],
+    )
+
+    block = generate_handoff(str(t_path))
+    lines = block.splitlines()
+    assert len(lines) <= 30
+    assert len(block) < 2000
+    assert "microindex-mcp" in block
+    assert "Finish handoff and regression check" in block
+    assert "tools/ag_analytics/cli.py" in block
+    assert "[exit 0] .venv/bin/pytest -q tests/" in block
+    assert "[in_progress] Implement ag-handoff" in block
+    assert "[pending] Update Makefile" in block
+    assert "Inspect modules" not in block
+    assert "DO NOT switch model" in block
+
+    rc = cli_main(["--handoff", str(t_path)])
+    assert rc == 0
+    assert "=== HANDOFF" in capsys.readouterr().out
+
+
+def test_rule_regression_baseline_and_compare_before(tmp_path: Path, capsys):
+    old_t = _make_simple_transcript(
+        tmp_path / "old.jsonl",
+        peak_ctx=90_000,
+        reqs=2,
+        ts_prefix="2026-12-01T10:00",
+        with_chunk=False,
+        with_full_indexed=True,
+    )
+    new_t = _make_simple_transcript(
+        tmp_path / "new.jsonl",
+        peak_ctx=40_000,
+        reqs=2,
+        ts_prefix="2026-12-06T10:00",
+        with_chunk=True,
+        with_full_indexed=False,
+    )
+
+    old_stats = parse_conversation(str(old_t))
+    new_stats = parse_conversation(str(new_t))
+
+    baseline_json = tmp_path / "chats.audit.json"
+    export_batch_json(aggregate_batch([old_stats]), baseline_json)
+
+    new_report = aggregate_batch([new_stats])
+    m_new = compute_rule_regression_metrics(new_report)
+    assert m_new["mi_chunk_calls_pct"] == 100.0
+    assert m_new["full_reads_indexed_per_session"] == 0.0
+    assert m_new["high_ctx_80k_share_pct"] == 0.0
+
+    compare_with_baseline(new_report, baseline_json)
+    out_base = capsys.readouterr().out
+    assert "AGENT_RULES REGRESSION CHECK" in out_base
+    assert "IMPROVED" in out_base
+
+    compare_before_date([old_stats, new_stats], date(2026, 12, 5))
+    out_date = capsys.readouterr().out
+    assert "< 2026-12-05" in out_date
+    assert ">= 2026-12-05" in out_date
+    assert "IMPROVED" in out_date

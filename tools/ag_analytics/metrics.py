@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import sys
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 
@@ -13,7 +15,7 @@ from .parser import (
     ConversationStats,
     ToolInvocation,
 )
-from .pricing import get_model_pricing, is_known_model, normalize_model_name
+from .pricing import estimate_step_cost_usd, get_model_pricing, is_known_model, normalize_model_name
 
 
 @dataclass
@@ -512,3 +514,173 @@ def aggregate_batch(all_stats: list[ConversationStats]) -> BatchAuditReport:
         workflow_fixes=workflow_fixes,
         indexer_opportunities=indexer_opps,
     )
+
+
+@dataclass
+class ActiveCheckResult:
+    """Result of the hard threshold check for an active conversation."""
+
+    exit_code: int
+    label: str
+    advice: str
+    reasons: list[str]
+    current_context_tokens: int
+    model: str
+    next_10_reqs_est_usd: float
+
+
+def check_active_threshold(stats: ConversationStats) -> ActiveCheckResult:
+    """Evaluate hard context/request thresholds (0=OK, 2=WARN, 3=CLOSE CHAT NOW) + next-10-req cost."""
+    peak = stats.peak_context_tokens
+    reqs = stats.requests
+
+    reasons: list[str] = []
+    if peak >= 80_000:
+        reasons.append(f"Peak context {peak // 1000}k >= 80k")
+    elif peak >= 65_000:
+        reasons.append(f"Peak context {peak // 1000}k >= 65k")
+
+    if reqs >= 45:
+        reasons.append(f"{reqs} reqs >= 45")
+    elif reqs >= 35:
+        reasons.append(f"{reqs} reqs >= 35")
+
+    if peak >= 80_000 or reqs >= 45:
+        exit_code = 3
+        label = "CLOSE CHAT NOW"
+        advice = "Context/request limit reached. Run 'make ag-handoff' and open a fresh chat now."
+    elif peak >= 65_000 or reqs >= 35:
+        exit_code = 2
+        label = "WARN"
+        advice = "Approaching limit. Wrap up current sub-task and run 'make ag-handoff'."
+    else:
+        exit_code = 0
+        label = "OK"
+        advice = "Within optimal context & request limits."
+        if not reasons:
+            reasons.append("Context < 65k and requests < 35")
+
+    tok_steps = [st for st in stats.steps if st.has_token_data]
+    if tok_steps:
+        last_st = tok_steps[-1]
+        current_ctx = last_st.total_input_tokens
+        model = normalize_model_name(last_st.model) or last_st.model
+        on_date = last_st._ts.date() if last_st._ts else None
+        est_out = round(stats.output_tokens / max(1, reqs))
+        est_uncached = (
+            last_st.uncached_input_tokens
+            if last_st.cache_read_tokens > 0
+            else min(last_st.uncached_input_tokens, 2000)
+        )
+        per_req_usd = estimate_step_cost_usd(
+            last_st.model,
+            uncached_input_tokens=est_uncached,
+            cache_read_tokens=current_ctx,
+            output_tokens=est_out,
+            on_date=on_date,
+        )
+        next_10_usd = per_req_usd * 10
+    else:
+        current_ctx = peak
+        model = next(iter(stats.model_counts), "unknown")
+        next_10_usd = 0.0
+
+    return ActiveCheckResult(
+        exit_code=exit_code,
+        label=label,
+        advice=advice,
+        reasons=reasons,
+        current_context_tokens=current_ctx,
+        model=model,
+        next_10_reqs_est_usd=next_10_usd,
+    )
+
+
+def compute_rule_regression_metrics(report: BatchAuditReport) -> dict[str, float]:
+    """Compute the 4 AGENT_RULES regression metrics from a BatchAuditReport."""
+    n = len(report.sessions)
+    if n == 0:
+        return {
+            "sessions": 0.0,
+            "mi_adoption_pct": 0.0,
+            "mi_chunk_calls_pct": 0.0,
+            "full_reads_indexed_per_session": 0.0,
+            "high_ctx_80k_share_pct": 0.0,
+        }
+    mi_adoption = sum(a.stats.microindex_adoption_pct for a in report.sessions) / n
+    mi_chunk_sessions = sum(1 for a in report.sessions if a.mi_chunk_calls > 0)
+    full_reads_idx = sum(a.full_reads_indexed for a in report.sessions) / n
+    high_ctx_share = (report.high_ctx_80k_usd / report.total_usd * 100.0) if report.total_usd > 0 else 0.0
+    return {
+        "sessions": float(n),
+        "mi_adoption_pct": mi_adoption,
+        "mi_chunk_calls_pct": mi_chunk_sessions / n * 100.0,
+        "full_reads_indexed_per_session": full_reads_idx,
+        "high_ctx_80k_share_pct": high_ctx_share,
+    }
+
+
+def colorize(text: str, code: str) -> str:
+    """Wrap text in ANSI escape codes when stdout is a TTY and NO_COLOR is unset."""
+    if os.getenv("NO_COLOR") or not sys.stdout.isatty():
+        return text
+    return f"\033[{code}m{text}\033[0m"
+
+
+def status_color_code(status: str | int) -> str:
+    """Return ANSI color code for health levels, exit codes, or regression statuses."""
+    s = str(status).upper()
+    if s in ("0", "GREEN", "OK", "HEALTHY", "IMPROVED"):
+        return "1;32"
+    if s in ("2", "YELLOW", "WARN", "WRAP UP SOON"):
+        return "1;33"
+    if s in ("3", "RED", "CLOSE CHAT NOW", "REGRESSED"):
+        return "1;31"
+    return "0"
+
+
+def compute_rule_regression_metrics_from_json(payload: dict) -> dict[str, float]:
+    """Compute the 4 AGENT_RULES regression metrics from an exported chats.audit.json dict."""
+    sessions = payload.get("sessions") or []
+    summary = payload.get("summary") or {}
+    n = len(sessions)
+    if n == 0:
+        return {
+            "sessions": 0.0,
+            "mi_adoption_pct": 0.0,
+            "mi_chunk_calls_pct": 0.0,
+            "full_reads_indexed_per_session": 0.0,
+            "high_ctx_80k_share_pct": 0.0,
+        }
+    mi_adoption = sum(float(s.get("mi_adoption_pct", 0.0)) for s in sessions) / n
+    mi_chunk_sessions = sum(1 for s in sessions if int(s.get("mi_chunk_calls", 0)) > 0)
+    full_reads_idx = sum(int(s.get("full_reads_indexed", 0)) for s in sessions) / n
+    total_usd = float(summary.get("total_usd") or sum(float(s.get("est_cost_usd", 0.0)) for s in sessions))
+    high_80k_usd = float(summary.get("high_ctx_80k_usd") or sum(float(s.get("high_ctx_80k_usd", 0.0)) for s in sessions))
+    high_ctx_share = (high_80k_usd / total_usd * 100.0) if total_usd > 0 else 0.0
+    return {
+        "sessions": float(n),
+        "mi_adoption_pct": mi_adoption,
+        "mi_chunk_calls_pct": mi_chunk_sessions / n * 100.0,
+        "full_reads_indexed_per_session": full_reads_idx,
+        "high_ctx_80k_share_pct": high_ctx_share,
+    }
+
+
+def colorize(text: str, code: str) -> str:
+    """Wrap text in ANSI escape codes when stdout is a TTY and NO_COLOR is unset."""
+    if os.getenv("NO_COLOR") or not sys.stdout.isatty():
+        return text
+    return f"\033[{code}m{text}\033[0m"
+
+
+def status_color_code(status: str | int) -> str:
+    """Return ANSI color code for health levels, exit codes, or regression statuses."""
+    s = str(status).upper()
+    if s in ("0", "GREEN", "OK", "HEALTHY", "IMPROVED"):
+        return "1;32"
+    if s in ("2", "YELLOW", "WARN", "WRAP UP SOON"):
+        return "1;33"
+    if s in ("3", "RED", "CLOSE CHAT NOW", "REGRESSED"):
+        return "1;31"
+    return "0"

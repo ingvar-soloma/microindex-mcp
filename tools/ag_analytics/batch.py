@@ -4,11 +4,33 @@ from __future__ import annotations
 
 import csv
 import json
+import re
+from datetime import date
 from pathlib import Path
 
 from .html_report import fmt_duration, fmt_int
-from .metrics import BatchAuditReport
-from .parser import INDEXED_CODE_EXTENSIONS, ConversationStats
+from .metrics import (
+    BatchAuditReport,
+    aggregate_batch,
+    colorize,
+    compute_rule_regression_metrics,
+    compute_rule_regression_metrics_from_json,
+    status_color_code,
+)
+from .parser import (
+    EDIT_TOOL_NAMES,
+    INDEXED_CODE_EXTENSIONS,
+    ConversationStats,
+    _USER_REQ_RE,
+    _WORKSPACE_LINE_RE,
+    _extract_args_dict,
+    _extract_project_from_path,
+    _get_ci,
+    _unwrap_json_value,
+    _unwrap_str,
+    resolve_transcript_path,
+)
+from .pricing import normalize_model_name
 
 
 def print_session_terminal_report(all_stats: list[ConversationStats], show_steps: bool) -> None:
@@ -29,7 +51,7 @@ def print_session_terminal_report(all_stats: list[ConversationStats], show_steps
             f"{fmt_int(s.uncached_input_tokens):>11} {fmt_int(s.cache_read_tokens):>11} "
             f"{s.cache_hit_pct:>5.1f}% {s.microindex_adoption_pct:>5.1f}% {fmt_int(s.output_tokens):>9} "
             f"${s.est_cost_usd:>8.4f} {fmt_duration(s.active_duration_seconds()):>9}  "
-            f"[{verdict_label}] {models_str}"
+            f"{colorize(f'[{verdict_label}]', status_color_code(verdict_label))} {models_str}"
         )
         if reasons and verdict_label != "HEALTHY":
             print(f"  -> {'; '.join(reasons)}")
@@ -258,3 +280,218 @@ def export_batch_csv(report: BatchAuditReport, out_path: Path) -> None:
                     "flags": "; ".join(a.flags),
                 }
             )
+
+
+_EXIT_CODE_RE = re.compile(r"Command exited with code (\d+)")
+
+
+def _shorten_path(raw_path: str, workspace_dir: str) -> str:
+    if not raw_path:
+        return ""
+    if workspace_dir and raw_path.startswith(workspace_dir.rstrip("/") + "/"):
+        return raw_path[len(workspace_dir.rstrip("/")) + 1 :]
+    return raw_path
+
+
+def generate_handoff(conv_id_or_path: str, max_lines: int = 30) -> str:
+    """Deterministically build a compact (<500 tok, <=30 lines) handoff block from transcript.jsonl."""
+    transcript_path = resolve_transcript_path(conv_id_or_path, prefer_full=False)
+    if not transcript_path.is_file():
+        raise FileNotFoundError(f"Transcript not found: {transcript_path}")
+
+    conv_id = transcript_path.parts[-4] if ".system_generated" in transcript_path.parts else transcript_path.stem
+    workspace_dir = ""
+    project_name = "unknown"
+    latest_goal = ""
+    latest_model = "unknown"
+    modified_files: list[str] = []
+    seen_files: set[str] = set()
+    commands: list[list[str]] = []  # [cmd, status]
+    pending_queue: list[list[str] | None] = []
+    latest_steps: list[dict[str, str]] = []
+
+    with transcript_path.open("r", encoding="utf-8") as fh:
+        for raw_line in fh:
+            line = raw_line.strip()
+            if not line:
+                continue
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+
+            row_type = row.get("type")
+            if row_type == "USER_INPUT":
+                content = str(row.get("content") or "")
+                ws_match = _WORKSPACE_LINE_RE.search(content)
+                if ws_match and not workspace_dir:
+                    workspace_dir = ws_match.group(1).strip().rstrip("/")
+                    project_name = Path(workspace_dir).name or project_name
+                req_match = _USER_REQ_RE.search(content)
+                raw_goal = req_match.group(1) if req_match else content
+                goal_clean = " ".join(raw_goal.split())
+                if goal_clean:
+                    latest_goal = goal_clean[:180] + ("..." if len(goal_clean) > 180 else "")
+
+            elif row_type == "PLANNER_RESPONSE":
+                raw_model = str(row.get("model") or "")
+                if raw_model:
+                    latest_model = normalize_model_name(raw_model) or raw_model
+                pending_queue.clear()
+                for tc in row.get("tool_calls") or []:
+                    name = str(tc.get("name") or "")
+                    args = _extract_args_dict(tc)
+                    if name in EDIT_TOOL_NAMES or name == "write_file":
+                        fp = _unwrap_str(_get_ci(args, "Path", "TargetFile", "file_path", "path"))
+                        if fp:
+                            if project_name == "unknown":
+                                proj = _extract_project_from_path(fp)
+                                if proj:
+                                    project_name = proj
+                            short_fp = _shorten_path(fp, workspace_dir)
+                            if short_fp not in seen_files:
+                                seen_files.add(short_fp)
+                                modified_files.append(short_fp)
+                        pending_queue.append(None)
+                    elif name == "run_command":
+                        cmd_line = _unwrap_str(_get_ci(args, "CommandLine", "command"))
+                        cmd_clean = " ".join(cmd_line.split())
+                        if len(cmd_clean) > 72:
+                            cmd_clean = cmd_clean[:69] + "..."
+                        entry = [cmd_clean or "(empty)", "pending"]
+                        commands.append(entry)
+                        pending_queue.append(entry)
+                    elif name == "update_steps":
+                        raw_steps = _unwrap_json_value(args.get("steps"))
+                        if isinstance(raw_steps, list):
+                            latest_steps = [
+                                {
+                                    "status": str(st.get("status") or "pending"),
+                                    "title": str(st.get("title") or "").strip(),
+                                }
+                                for st in raw_steps
+                                if isinstance(st, dict) and st.get("title")
+                            ]
+                        pending_queue.append(None)
+                    else:
+                        pending_queue.append(None)
+
+            elif row_type == "GENERIC":
+                if pending_queue:
+                    entry = pending_queue.pop(0)
+                    if entry is not None:
+                        content = str(row.get("content") or "")
+                        m = _EXIT_CODE_RE.search(content)
+                        if m:
+                            entry[1] = f"exit {m.group(1)}"
+                        elif "still running" in content.lower() or "background" in content.lower():
+                            entry[1] = "running"
+                        else:
+                            entry[1] = "done"
+
+    lines: list[str] = [
+        f"=== HANDOFF ({conv_id[:8]}) ===",
+        f"Project: {project_name}" + (f" ({workspace_dir})" if workspace_dir else ""),
+        f"Model: {latest_model} — DO NOT switch model mid-session (avoids cache reset!)",
+        f"Goal: {latest_goal or '(none)'}",
+    ]
+
+    if modified_files:
+        lines.append(f"Modified files ({len(modified_files)}):")
+        for fp in modified_files[:8]:
+            lines.append(f"  - {fp}")
+        if len(modified_files) > 8:
+            lines.append(f"  ... +{len(modified_files) - 8} more")
+    else:
+        lines.append("Modified files: none")
+
+    recent_cmds = commands[-4:]
+    if recent_cmds:
+        lines.append("Recent commands:")
+        for cmd_str, status in recent_cmds:
+            lines.append(f"  - [{status}] {cmd_str}")
+    else:
+        lines.append("Recent commands: none")
+
+    open_steps = [st for st in latest_steps if st["status"] in ("in_progress", "pending")]
+    if open_steps:
+        lines.append(f"Open steps ({len(open_steps)}):")
+        for st in open_steps[:6]:
+            lines.append(f"  - [{st['status']}] {st['title']}")
+    else:
+        lines.append("Open steps: none")
+
+    lines.append("=== END HANDOFF ===")
+    if len(lines) > max_lines:
+        lines = lines[: max_lines - 1] + ["=== END HANDOFF ==="]
+    return "\n".join(lines)
+
+
+def print_rule_regression_report(
+    before_label: str,
+    before: dict[str, float],
+    after_label: str,
+    after: dict[str, float],
+) -> None:
+    """Print a 4-metric AGENT_RULES.md regression comparison table."""
+    specs = [
+        ("mi_adoption_pct", "mi_adoption_pct", "%", True),
+        ("mi_chunk_calls (>0%)", "mi_chunk_calls_pct", "%", True),
+        ("full_reads_indexed / chat", "full_reads_indexed_per_session", "", False),
+        ("high_ctx (>80k) spend %", "high_ctx_80k_share_pct", "%", False),
+    ]
+    print(colorize("\n=== AGENT_RULES REGRESSION CHECK ===", "1;36"))
+    print(
+        f"Before: {before_label} (n={int(before['sessions'])})  vs  "
+        f"After: {after_label} (n={int(after['sessions'])})"
+    )
+    print(f"{'METRIC':<28} {'BEFORE':>9} {'AFTER':>9} {'DELTA':>9}  STATUS")
+    print("-" * 68)
+    for label, key, unit, higher_is_better in specs:
+        b_val = before.get(key, 0.0)
+        a_val = after.get(key, 0.0)
+        delta = a_val - b_val
+        if abs(delta) < 0.05:
+            status = "UNCHANGED"
+        elif (delta > 0 and higher_is_better) or (delta < 0 and not higher_is_better):
+            status = "IMPROVED"
+        else:
+            status = "REGRESSED"
+        b_str = f"{b_val:.1f}{unit}"
+        a_str = f"{a_val:.1f}{unit}"
+        d_str = f"{delta:+.1f}{unit}"
+        status_str = colorize(status, status_color_code(status))
+        print(f"{label:<28} {b_str:>9} {a_str:>9} {d_str:>9}  {status_str}")
+    print()
+
+
+def compare_with_baseline(report: BatchAuditReport, baseline_path: Path) -> None:
+    """Compare current BatchAuditReport against a saved chats.audit.json baseline."""
+    payload = json.loads(baseline_path.read_text(encoding="utf-8"))
+    before = compute_rule_regression_metrics_from_json(payload)
+    after = compute_rule_regression_metrics(report)
+    print_rule_regression_report(baseline_path.name, before, "current", after)
+
+
+def compare_before_date(all_stats: list[ConversationStats], cutoff_date: date) -> None:
+    """Split sessions around cutoff_date (YYYY-MM-DD) and compare the 4 rule metrics."""
+    before_stats: list[ConversationStats] = []
+    after_stats: list[ConversationStats] = []
+    for st in all_stats:
+        if not st.has_telemetry:
+            continue
+        ts = st.last_ts or st.first_ts
+        if ts is None:
+            continue
+        if ts.date() < cutoff_date:
+            before_stats.append(st)
+        else:
+            after_stats.append(st)
+    before_report = aggregate_batch(before_stats)
+    after_report = aggregate_batch(after_stats)
+    print_rule_regression_report(
+        f"< {cutoff_date.isoformat()}",
+        compute_rule_regression_metrics(before_report),
+        f">= {cutoff_date.isoformat()}",
+        compute_rule_regression_metrics(after_report),
+    )

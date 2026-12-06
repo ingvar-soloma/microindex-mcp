@@ -14,7 +14,7 @@ SHARE ?= 0
 REPORT ?=
 DIRS ?= .
 
-.PHONY: setup index map bench gen-queries bench-repo share audit check-chat check-rules sync-rules test clean
+.PHONY: setup index map bench gen-queries bench-repo share check-rules sync-rules test clean
 
 setup:
 	@if command -v uv >/dev/null 2>&1; then \
@@ -79,17 +79,42 @@ share:
 	fi
 	$(PYTHON) -u benchmarks/share_card.py "$(REPORT)"
 
-audit:
-	$(PYTHON) -u -m tools.ag_analytics --audit --limit $(or $(LIMIT),50) --full-sizes --html audit.html
-
-check-chat:
-	$(PYTHON) -u -m tools.ag_analytics --check-active
+# --- Rules & Skills Sync (multi-agent) ---
 
 check-rules:
 	$(PYTHON) -u -m tools.sync_rules --global $(DIRS)
 
 sync-rules:
 	$(PYTHON) -u -m tools.sync_rules --global --apply $(DIRS)
+
+# --- Antigravity Tools (ag-*) ---
+
+AG_LIMIT ?= $(or $(LIMIT),50)
+AG_HTML ?= ag-audit.html
+AG_PROJECT ?=
+AG_MODEL ?=
+AG_DAYS ?=
+AG_BASELINE ?=
+AG_COMPARE_BEFORE ?=
+
+.PHONY: ag-audit ag-check-chat ag-handoff
+
+ag-audit:
+	$(PYTHON) -u -m tools.ag_analytics --audit \
+		--limit $(AG_LIMIT) \
+		--full-sizes \
+		$(if $(AG_PROJECT),--project "$(AG_PROJECT)",) \
+		$(if $(AG_MODEL),--model "$(AG_MODEL)",) \
+		$(if $(AG_DAYS),--since-days $(AG_DAYS),) \
+		$(if $(AG_BASELINE),--baseline "$(AG_BASELINE)",) \
+		$(if $(AG_COMPARE_BEFORE),--compare-before "$(AG_COMPARE_BEFORE)",) \
+		--html $(AG_HTML)
+
+ag-check-chat:
+	$(PYTHON) -u -m tools.ag_analytics --check-active
+
+ag-handoff:
+	$(PYTHON) -u -m tools.ag_analytics --handoff
 
 test:
 	$(VENV)/bin/pytest -v

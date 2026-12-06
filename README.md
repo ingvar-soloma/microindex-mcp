@@ -1,4 +1,4 @@
-# MicroIndex MCP (`v1.0-lite`)
+# MicroIndex MCP (`v2.0`)
 
 **Local AST + Vector Code Index & Minimalist FastMCP Server for ~90%+ AI Token Savings.**
 
@@ -50,10 +50,47 @@ make test
 ## Benchmark Results (`examples/polyglot-mini/`)
 
 Measured via `make bench` using `tiktoken` (`o200k_base`) against **two baselines** across 6 queries (`semantic`, `symbol`, `cross_stack`):
+
 1. **Baseline 1 (`Grep + Full-File`):** keyword grep across files, reading every matched file in full.
 2. **Baseline 2 (`rg + Targeted ±30L`):** `rg -n` search output (capped at 50 lines) + reading `±30`-line targeted windows (up to 3 merged slices per file) across the top-5 ranked files.
 
 <!-- BENCHMARK_TABLE_START -->
+`Provider: local (all-MiniLM-L6-v2)` | `Files: 4` | `AST Chunks: 45` | `Queries: 6`
+
+| Metric | Value |
+| --- | --- |
+| **Hit@5 (MicroIndex)** | `1.00` (100.0%) |
+| **Hit@5 (`rg` + Targeted)** | `1.00` (100.0%) |
+| **MRR** | `1.0000` |
+| **Avg Chunk Precision** | `0.30` (30.0%) |
+| **Latency (Avg / P50 / P95)** | `13.3 / 13.2 / 13.8 ms` |
+| **Avg Tokens / Query (MicroIndex)** | `758.8 tok` |
+| **Avg Tokens / Query (Grep + Full-File)** | `1691.2 tok` |
+| **Avg Tokens / Query (`rg` + Targeted ±30L)** | `1913.3 tok` |
+| **Total Tokens (AST vs Full / `rg`)** | `4553 vs 10147 / 11480 tok` |
+| **Token Savings vs Grep + Full-File** | **`55.13%`** |
+| **Token Savings vs `rg` + Targeted ±30L** | **`60.34%`** |
+
+> *Note: `examples/polyglot-mini` only contains 4 small files (~90 lines each). On larger multi-hundred-file repositories, fixed `top_k=5` AST retrieval typically reaches **98–99%+ token savings vs Full-File** and **86–94% vs `rg` + Targeted ±30L**.*
+
+<details>
+<summary>Per-query breakdown</summary>
+
+| Query ID | Category | Hit@5 | `rg` Hit | RR | Prec | Latency | AST Tok | Full Tok | `rg` Tok | vs Full | vs `rg` |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `q1_semantic_webhook` | `semantic` | PASS | PASS | 1.00 | 0.20 | 13.2 ms | 652 | 1145 | 1132 | 43.1% | 42.4% |
+| `q2_semantic_budget` | `semantic` | PASS | PASS | 1.00 | 0.40 | 13.9 ms | 666 | 2902 | 3063 | 77.0% | 78.3% |
+| `q3_symbol_capture` | `symbol` | PASS | PASS | 1.00 | 0.20 | 12.7 ms | 629 | 1145 | 670 | 45.1% | 6.1% |
+| `q4_symbol_anomaly` | `symbol` | PASS | PASS | 1.00 | 0.40 | 13.0 ms | 1176 | 1124 | 898 | -4.6% | -31.0% |
+| `q5_cross_stack_embeddings` | `cross_stack` | PASS | PASS | 1.00 | 0.20 | 13.8 ms | 488 | 1778 | 2940 | 72.5% | 83.4% |
+| `q6_cross_stack_telemetry` | `cross_stack` | PASS | PASS | 1.00 | 0.40 | 13.3 ms | 942 | 2053 | 2777 | 54.1% | 66.1% |
+
+</details>
+<!-- BENCHMARK_TABLE_END -->
+
+<details>
+<summary>Previous <code>v1.0-lite</code> baseline (<code>examples/polyglot-mini</code>, Dense AST only)</summary>
+
 `Provider: local (all-MiniLM-L6-v2)` | `Files: 4` | `AST Chunks: 44` | `Queries: 6`
 
 | Metric | Value |
@@ -70,26 +107,22 @@ Measured via `make bench` using `tiktoken` (`o200k_base`) against **two baseline
 | **Token Savings vs Grep + Full-File** | **`59.10%`** |
 | **Token Savings vs `rg` + Targeted ±30L** | **`63.85%`** |
 
-> *Note: `examples/polyglot-mini` only contains 4 small files (~90 lines each). On larger multi-hundred-file repositories, fixed `top_k=5` AST retrieval typically reaches **92–99% token savings vs Full-File** and **76–90% vs `rg` + Targeted ±30L**.*
-
-<details>
-<summary>Per-query breakdown</summary>
-
-| Query ID | Category | Hit@5 | `rg` Hit | RR | Prec | Latency | AST Tok | Full Tok | `rg` Tok | vs Full | vs `rg` |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `q1_semantic_webhook` | `semantic` | PASS | PASS | 1.00 | 0.40 | 10.5 ms | 386 | 1145 | 1132 | 66.3% | 65.9% |
-| `q2_semantic_budget` | `semantic` | PASS | PASS | 1.00 | 0.40 | 10.9 ms | 882 | 2902 | 3063 | 69.6% | 71.2% |
-| `q3_symbol_capture` | `symbol` | PASS | PASS | 1.00 | 0.20 | 10.4 ms | 462 | 1145 | 670 | 59.6% | 31.0% |
-| `q4_symbol_anomaly` | `symbol` | PASS | PASS | 1.00 | 0.20 | 10.5 ms | 878 | 1124 | 898 | 21.9% | 2.2% |
-| `q5_cross_stack_embeddings` | `cross_stack` | PASS | PASS | 1.00 | 0.20 | 9.9 ms | 651 | 1778 | 2940 | 63.4% | 77.9% |
-| `q6_cross_stack_telemetry` | `cross_stack` | PASS | PASS | 1.00 | 0.40 | 10.6 ms | 891 | 2053 | 2777 | 56.6% | 67.9% |
-
 </details>
-<!-- BENCHMARK_TABLE_END -->
 
-### Real-World Production Case Studies (`v1.0-lite`, Anonymized)
+### Real-World Production Case Studies (`v2.0` vs `v1.0-lite`, Anonymized)
 
-Tested on three private production codebases (plus `microindex-mcp` itself) using developer-style queries synthesized from recent git commits (`local` `all-MiniLM-L6-v2` embeddings on CPU), comparing **MicroIndex AST+Vector** against both **Grep + Full-File Read** and **`rg -n` + Targeted `±30L` Read**:
+Tested on three private production codebases (plus `microindex-mcp` itself) using developer-style queries synthesized from recent git commits (`local` `all-MiniLM-L6-v2` embeddings on CPU), comparing **MicroIndex** against both **Grep + Full-File Read** and **`rg -n` + Targeted `±30L` Read**:
+
+#### `v2.0` (Hybrid AST + BM25 RRF + `Scope:` + Docs/Configs)
+
+| Codebase | Files / AST Chunks | Hit@5 (AST / `rg`) | MRR | Avg Latency | Tokens / Query (AST vs Full / `rg`) | Savings vs Full-File | Savings vs `rg` + Targeted |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| **Monorepo A** *(PHP + Vue 3 + Python)* | `398` / `4,679` | `0.70` / `0.90` | `0.5583` | `19.5 ms` | `855.0` vs `402,356.3` / `12,128.4` | **`99.79%`** | **`92.95%`** |
+| **Service B** *(PHP + Event-Driven)* | `118` / `756` | `0.70` / `0.90` | `0.6000` | `13.7 ms` | `791.2` vs `60,564.7` / `5,949.1` | **`98.69%`** | **`86.70%`** |
+| **Service C** *(Python / AI Agent)* | `99` / `1,663` | `0.90` / `0.90` | `0.7000` | `14.6 ms` | `976.1` vs `141,735.5` / `7,618.5` | **`99.31%`** | **`87.19%`** |
+| **`microindex-mcp`** *(Self-Hosted)* | `56` / `1,018` | `1.00` / `1.00` | `0.9375` | `13.5 ms` | `866.8` vs `53,001.8` / `6,470.4` | **`98.36%`** | **`86.60%`** |
+
+#### `v1.0-lite` (Dense AST Baseline)
 
 | Codebase | Files / AST Chunks | Hit@5 (AST / `rg`) | MRR | Avg Latency | Tokens / Query (AST vs Full / `rg`) | Savings vs Full-File | Savings vs `rg` + Targeted |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -98,8 +131,8 @@ Tested on three private production codebases (plus `microindex-mcp` itself) usin
 | **Service C** *(Python / AI Agent)* | `70` / `1,185` | `0.90` / `0.90` | `0.9000` | `24.6 ms` | `758.8` vs `41,980.0` / `5,610.2` | **`98.19%`** | **`86.47%`** |
 | **`microindex-mcp`** *(Self-Hosted)* | `19` / `274` | `1.00` / `1.00` | `0.9167` | `10.8 ms` | `884.8` vs `11,399.5` / `3,751.4` | **`92.24%`** | **`76.42%`** |
 
-> **Honest `v1.0-lite` Diagnostic (Why `v2.0-hybrid` Exists):**
-> Even with natural developer queries, ~10–20% of commit queries miss top-5 when pure dense `all-MiniLM-L6-v2` embeddings encounter exact `camelCase` identifiers, dot-separated event names (`chat.message.sent`), or split methods that lost their parent class `Scope` header. That empirical ceiling is exactly what **`v2.0-hybrid`** (AST `Scope`/`Calls` passport + LanceDB BM25+Dense RRF) and **`v3.0-contextual`** (System-1 Cross-Encoder reranking) are designed to solve.
+> **From `v1.0-lite` to `v2.0`:**
+> `v2.0` adds deterministic `Scope:` AST headers, LanceDB Hybrid BM25 + Dense RRF search, `.microindex/REPO_MAP.md` orientation, redacted config/doc sectional chunking, and the `make e2e-eval` (`pass@1` + session token) harness ([`docs/e2e-eval.md`](docs/e2e-eval.md)). For **`v3.0-contextual`**, optional local Cross-Encoder reranking is planned to close the remaining recall gap on large monorepos.
 
 <details>
 <summary>Sample terminal output (<code>make bench-repo</code>)</summary>
@@ -209,6 +242,16 @@ GEMINI_API_KEY=... make e2e-eval E2E_AGENT_PROVIDER=gemini
 
 See [`docs/e2e-eval.md`](docs/e2e-eval.md) for all agent providers, `E2E_*` Makefile variables, CLI flags, and the custom task JSON schema.
 
+### 5. Audit Antigravity Sessions & Token Leaks (`make ag-audit`)
+
+Analyze recent Antigravity conversation transcripts for token waste, cache resets, high-context carry, and MicroIndex adoption, and generate an interactive HTML dashboard (`ag-audit.html`):
+
+```bash
+make ag-audit AG_LIMIT=50 AG_PROJECT=microindex-mcp
+```
+
+See [`docs/ag-audit.md`](docs/ag-audit.md) for all `AG_*` Makefile variables, terminal/HTML report sections, JSON/CSV exports, and related `ag-check-chat` / `ag-handoff` targets.
+
 ---
 
 ## AI & Embedding Providers
@@ -288,8 +331,8 @@ Different tools optimize for different parts of the AI coding workflow. Here is 
 
 ## Roadmap
 
-- **`v1.0-lite` (Current):** Local Tree-sitter AST chunking + LanceDB dense vector search + `AGENT_RULES.md`.
-- **`v2.0-hybrid` (Next):** Deterministic `Scope:` AST headers + LanceDB Hybrid BM25/Dense search + safe config/env indexing with secret redaction.
+- **`v1.0-lite` (Done):** Local Tree-sitter AST chunking + LanceDB dense vector search + `AGENT_RULES.md`.
+- **`v2.0-hybrid` (Current):** Deterministic `Scope:` AST headers + LanceDB Hybrid BM25/Dense search + safe config/env indexing with secret redaction + `.microindex/REPO_MAP.md` + `make e2e-eval` harness.
 - **`v3.0-contextual`:** Two-stage retrieval with optional local cross-encoder reranking + SWE-bench-style `pass@1` evaluation suite.
 - **Community:** Expanding `src/languages/` (Go, Rust, Java, C#, Kotlin) and OSS benchmarks via `benchmarks/fetch_oss_target.sh`.
 

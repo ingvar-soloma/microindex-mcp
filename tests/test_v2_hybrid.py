@@ -301,3 +301,62 @@ def test_repo_map_skips_doc_breadcrumbs_so_code_modules_fit(tmp_path: Path) -> N
     assert "run_pipeline" in text
     assert "**tools/**" in text
     assert "Section 0 Very Long Title" not in text
+
+
+def test_repo_map_filters_array_slices_underscore_keys_and_package_manifests(tmp_path: Path) -> None:
+    from src.repo_map import generate_repo_map
+
+    records = [
+        {
+            "file_path": "benchmarks/queries_polyglot.json",
+            "node_type": "json:array_slice",
+            "scope": "benchmarks/queries_polyglot.json > [0..2]",
+            "content": "[]",
+            "start_line": 1,
+        },
+        {
+            "file_path": "templates/ide-configs/cursor.json",
+            "node_type": "json:object",
+            "scope": "templates/ide-configs/cursor.json > _description",
+            "content": "{}",
+            "start_line": 1,
+        },
+        {
+            "file_path": "templates/ide-configs/cursor.json",
+            "node_type": "json:object",
+            "scope": "templates/ide-configs/cursor.json > full-debug",
+            "content": "{}",
+            "start_line": 10,
+        },
+        {
+            "file_path": "pyproject.toml",
+            "node_type": "config:toml",
+            "scope": "pyproject.toml",
+            "content": 'name = "microindex-mcp"\nversion = "1.0.0"\nrequires = ["hatchling"]',
+            "start_line": 1,
+        },
+        {
+            "file_path": "package.json",
+            "node_type": "config:json",
+            "scope": "package.json",
+            "content": "name=demo-app\nversion=0.1.0",
+            "start_line": 1,
+        },
+        {
+            "file_path": ".env.example",
+            "node_type": "config:env",
+            "scope": ".env.example",
+            "content": "OPENAI_API_KEY=***REDACTED***\n_INTERNAL_FLAG=1",
+            "start_line": 1,
+        },
+    ]
+    map_path = generate_repo_map(tmp_path, records)
+    text = map_path.read_text(encoding="utf-8")
+    assert "[0..2]" not in text
+    assert "_description" not in text
+    assert "full-debug" in text
+    assert "OPENAI_API_KEY" in text
+    assert "_INTERNAL_FLAG" not in text
+    assert "`name`" not in text
+    assert "`version`" not in text
+    assert "`requires`" not in text

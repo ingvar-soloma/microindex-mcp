@@ -30,6 +30,7 @@ from tools.ag_analytics.pricing import get_model_pricing, is_known_model, normal
 
 
 def _write_jsonl(path: Path, rows: list[dict]) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
     return path
 

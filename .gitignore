@@ -1,6 +1,7 @@
 # MicroIndex local database & state
 .lancedb_data/
 index_state.json
+.microindex/
 
 # Virtual environments
 .venv/

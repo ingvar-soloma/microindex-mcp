@@ -9,6 +9,8 @@ from typing import Any
 
 DEFAULT_MAP_MAX_TOKENS = 800
 _ENV_KEY_RE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_.]*)\s*=")
+_ARRAY_SLICE_RE = re.compile(r"\[[0-9]+\.\.[0-9]+\]")
+_PACKAGE_MANIFEST_FILES = frozenset({"pyproject.toml", "package.json"})
 
 
 def _estimate_tokens(text: str) -> int:
@@ -32,6 +34,16 @@ def _top_level_symbol(scope: str) -> str:
     if not scope:
         return ""
     return scope.split("::", 1)[0].strip()
+
+
+def _is_noisy_symbol(sym: str) -> bool:
+    if _ARRAY_SLICE_RE.search(sym):
+        return True
+    if " > " in sym:
+        leaf = sym.rsplit(" > ", 1)[-1].strip()
+        if leaf.startswith("_"):
+            return True
+    return False
 
 
 def generate_repo_map(
@@ -64,11 +76,13 @@ def generate_repo_map(
         dir_chunks[group] += 1
 
         if node_type.startswith("config:"):
+            if Path(file_path).name.lower() in _PACKAGE_MANIFEST_FILES:
+                continue
             for line in content.splitlines():
                 m = _ENV_KEY_RE.match(line)
                 if m:
                     key = m.group(1)
-                    if key not in seen_config_keys:
+                    if not key.startswith("_") and key not in seen_config_keys:
                         seen_config_keys.add(key)
                         config_keys.append(key)
             continue
@@ -77,7 +91,7 @@ def generate_repo_map(
             continue
 
         sym = _top_level_symbol(scope)
-        if sym and len(sym) <= 48 and sym not in seen_symbols[group]:
+        if sym and len(sym) <= 48 and not _is_noisy_symbol(sym) and sym not in seen_symbols[group]:
             seen_symbols[group].add(sym)
             dir_symbols[group].append(sym)
 

@@ -145,3 +145,25 @@ def test_container_dir_dry_run_and_global_home_override(tmp_path: Path):
     payload = json.loads(json_out.read_text(encoding="utf-8"))
     scopes = {item["scope"] for item in payload["findings"]}
     assert scopes == {"GLOBAL", "repo-one", "repo-two"}
+
+
+def test_color_always_and_never_flags(tmp_path: Path, capsys):
+    tpl_dir = _make_templates(tmp_path)
+    proj = tmp_path / "proj-color"
+    (proj / ".git").mkdir(parents=True)
+    rule_path = proj / ".agent/rules/microindex.md"
+    rule_path.parent.mkdir(parents=True)
+    rule_path.write_text("# Old Rule\n", encoding="utf-8")
+
+    rc_color = main(["--templates-dir", str(tpl_dir), "--diff", "--color", "always", str(proj)])
+    out_color = capsys.readouterr().out
+    assert rc_color == 2
+    assert "\033[1;36m[proj-color]\033[0m" in out_color
+    assert "\033[1;33mOUTDATED" in out_color
+    assert "\033[31m-# Old Rule\033[0m" in out_color
+    assert "\033[32m+# MicroIndex Agentic Governance Rules\033[0m" in out_color
+
+    rc_plain = main(["--templates-dir", str(tpl_dir), "--diff", "--color", "never", str(proj)])
+    out_plain = capsys.readouterr().out
+    assert rc_plain == 2
+    assert "\033[" not in out_plain

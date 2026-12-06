@@ -6,6 +6,7 @@ import argparse
 import difflib
 import hashlib
 import json
+import os
 import re
 import sys
 from dataclasses import asdict, dataclass, field
@@ -340,10 +341,51 @@ def apply_updates(findings: list[TargetFinding], dry_run: bool = False) -> int:
     return updated
 
 
-def print_report(findings: list[TargetFinding], show_diff: bool = False, dry_run: bool = False) -> None:
+_STATUS_COLORS: dict[str, str] = {
+    "UP_TO_DATE": "1;32",
+    "UPDATED": "1;32",
+    "OUTDATED": "1;33",
+    "WOULD UPDATE": "1;33",
+    "CUSTOM": "1;35",
+    "MISSING": "1;31",
+}
+
+
+def _use_color(mode: str) -> bool:
+    if mode == "always":
+        return True
+    if mode == "never":
+        return False
+    return bool(os.environ.get("FORCE_COLOR")) or (
+        sys.stdout.isatty() and not os.environ.get("NO_COLOR")
+    )
+
+
+def _c(text: str, code: str, enabled: bool) -> str:
+    return f"\033[{code}m{text}\033[0m" if enabled else text
+
+
+def _format_diff_line(line: str, enabled: bool) -> str:
+    if line.startswith(("--- ", "+++ ")):
+        return _c(line, "1", enabled)
+    if line.startswith("@@"):
+        return _c(line, "36", enabled)
+    if line.startswith("+"):
+        return _c(line, "32", enabled)
+    if line.startswith("-"):
+        return _c(line, "31", enabled)
+    return _c(line, "2", enabled)
+
+
+def print_report(
+    findings: list[TargetFinding],
+    show_diff: bool = False,
+    dry_run: bool = False,
+    use_color: bool = False,
+) -> None:
     """Print grouped human-readable diagnostics to stdout."""
     if not findings:
-        print("No MicroIndex rules, skills, or indexed projects found in specified paths.")
+        print(_c("No MicroIndex rules, skills, or indexed projects found in specified paths.", "2", use_color))
         return
 
     by_scope: dict[str, list[TargetFinding]] = {}
@@ -351,20 +393,27 @@ def print_report(findings: list[TargetFinding], show_diff: bool = False, dry_run
         by_scope.setdefault(f.scope, []).append(f)
 
     for scope, items in by_scope.items():
-        print(f"\n[{scope}]")
+        print(f"\n{_c(f'[{scope}]', '1;36', use_color)}")
         for f in items:
             tag = "WOULD UPDATE" if (dry_run and f.status == "OUTDATED") else f.status
-            print(f"  {tag:<12} {f.kind:<5} ({f.mode:<10}) {f.path}")
-            print(f"               {f.reason}")
+            tag_padded = f"{tag:<12}"
+            tag_colored = _c(tag_padded, _STATUS_COLORS.get(tag, "0"), use_color)
+            meta = _c(f"({f.mode:<10})", "2", use_color)
+            print(f"  {tag_colored} {f.kind:<5} {meta} {f.path}")
+            print(f"               {_c(f.reason, '2', use_color)}")
             if show_diff and f.diff_text:
                 for line in f.diff_text.splitlines():
-                    print(f"                 {line}")
+                    print(f"                 {_format_diff_line(line, use_color)}")
 
     counts = {s: sum(1 for f in findings if f.status == s) for s in ("UP_TO_DATE", "UPDATED", "OUTDATED", "CUSTOM", "MISSING")}
-    print(
-        f"\nSummary: {counts['UP_TO_DATE']} up-to-date, {counts['UPDATED']} updated, "
-        f"{counts['OUTDATED']} outdated, {counts['CUSTOM']} custom, {counts['MISSING']} missing"
-    )
+    parts = [
+        _c(f"{counts['UP_TO_DATE']} up-to-date", "1;32", use_color and counts["UP_TO_DATE"] > 0),
+        _c(f"{counts['UPDATED']} updated", "1;32", use_color and counts["UPDATED"] > 0),
+        _c(f"{counts['OUTDATED']} outdated", "1;33", use_color and counts["OUTDATED"] > 0),
+        _c(f"{counts['CUSTOM']} custom", "1;35", use_color and counts["CUSTOM"] > 0),
+        _c(f"{counts['MISSING']} missing", "1;31", use_color and counts["MISSING"] > 0),
+    ]
+    print(f"\n{_c('Summary:', '1', use_color)} {', '.join(parts)}")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -380,6 +429,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--diff", action="store_true", help="Show unified diff for outdated files / custom matches")
     parser.add_argument("--apply", action="store_true", help="Safely update outdated standalone & marker-managed files")
     parser.add_argument("--dry-run", action="store_true", help="Preview --apply changes without writing files")
+    parser.add_argument("--color", choices=("auto", "always", "never"), default="auto", help="Colorize terminal output")
     parser.add_argument("--json-out", type=Path, default=None, help="Write JSON diagnostics report to PATH")
     args = parser.parse_args(argv)
 
@@ -393,7 +443,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.apply:
         apply_updates(findings, dry_run=args.dry_run)
 
-    print_report(findings, show_diff=args.diff, dry_run=args.dry_run)
+    print_report(
+        findings,
+        show_diff=args.diff,
+        dry_run=args.dry_run,
+        use_color=_use_color(args.color),
+    )
 
     if args.json_out:
         payload = {"findings": [f.to_dict() for f in findings]}

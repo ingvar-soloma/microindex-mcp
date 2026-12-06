@@ -199,6 +199,105 @@ def test_generate_repo_map_and_mcp_centralized_search(tmp_path: Path, monkeypatc
 
     monkeypatch.setattr(mcp_server, "_ensure_embedder", lambda _db_dir: embedder)
     mcp_server._TABLE_CACHE.clear()
+    mcp_server._FILE_CHUNK_COUNTS_CACHE.clear()
     out = mcp_server.search_code("chargeInvoice", top_k=3, project_dir=str(project))
     assert "services/billing.py" in out
     assert "fts_text" not in out
+    assert "Tip:" in out
+    assert "get_code_chunk" in out
+
+
+def test_search_code_footer_counts_other_chunks_and_stays_under_30_tokens(
+    tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    from src.repo_map import _estimate_tokens
+
+    project = tmp_path / "footer_repo"
+    project.mkdir()
+    (project / "engine.py").write_text(
+        "def alpha_task(x: int) -> int:\n"
+        '    """Compute the alpha pipeline value with scaling and offset."""\n'
+        "    scaled = x * 2 + 1\n"
+        "    return scaled\n\n"
+        "def beta_task(x: int) -> int:\n"
+        '    """Compute the beta pipeline value with scaling and offset."""\n'
+        "    scaled = x * 3 + 2\n"
+        "    return scaled\n\n"
+        "def gamma_task(x: int) -> int:\n"
+        '    """Compute the gamma pipeline value with scaling and offset."""\n'
+        "    scaled = x * 4 + 3\n"
+        "    return scaled\n\n"
+        "def delta_task(x: int) -> int:\n"
+        '    """Compute the delta pipeline value with scaling and offset."""\n'
+        "    scaled = x * 5 + 4\n"
+        "    return scaled\n",
+        encoding="utf-8",
+    )
+
+    embedder = _StubEmbedder()
+    update_index(project, embedder=embedder, include_configs=False)
+    monkeypatch.setattr(mcp_server, "_ensure_embedder", lambda _db_dir: embedder)
+    mcp_server._TABLE_CACHE.clear()
+    mcp_server._FILE_CHUNK_COUNTS_CACHE.clear()
+
+    out = mcp_server.search_code("alpha_task", top_k=1, project_dir=str(project))
+    footer = out.splitlines()[-1]
+    assert footer.startswith("Tip:")
+    assert 'get_code_chunk(file_path="engine.py", summary_only=True)' in footer
+    assert "(+3 chunks)" in footer
+    assert _estimate_tokens(footer) < 30
+
+
+def test_get_code_chunk_summary_only_returns_compact_skeleton(tmp_path: Path) -> None:
+    project = tmp_path / "skeleton_repo"
+    project.mkdir()
+    (project / "service.py").write_text(
+        "def trace(fn):\n"
+        "    return fn\n\n"
+        "@trace\n"
+        "def process_payment(order_id: str, amount: int) -> bool:\n"
+        "    internal_body_marker = order_id + str(amount)\n"
+        "    return bool(internal_body_marker)\n\n"
+        "class OrderRepository:\n"
+        "    def fetch_order(self, order_id: str) -> dict:\n"
+        "        secret_repo_body = {'id': order_id}\n"
+        "        return secret_repo_body\n",
+        encoding="utf-8",
+    )
+
+    embedder = _StubEmbedder()
+    update_index(project, embedder=embedder, include_configs=False)
+    mcp_server._TABLE_CACHE.clear()
+
+    full_out = mcp_server.get_code_chunk("service.py", project_dir=str(project))
+    summary_out = mcp_server.get_code_chunk(
+        "service.py",
+        project_dir=str(project),
+        summary_only=True,
+    )
+
+    assert summary_out.startswith("service.py (")
+    assert "def process_payment(order_id: str, amount: int) -> bool:" in summary_out
+    assert "class OrderRepository:" in summary_out
+    assert "- L" in summary_out
+    assert "internal_body_marker" not in summary_out
+    assert "secret_repo_body" not in summary_out
+    assert len(summary_out) < len(full_out)
+
+
+def test_repo_map_skips_doc_breadcrumbs_so_code_modules_fit(tmp_path: Path) -> None:
+    from src.repo_map import generate_repo_map
+
+    long_doc_scope = "docs/guide.md > " + " > ".join(f"Section {i} Very Long Title" for i in range(10))
+    records = [
+        {"file_path": "docs/guide.md", "node_type": "doc:markdown", "scope": long_doc_scope, "content": "# Guide", "start_line": 1},
+        {"file_path": "src/core.py", "node_type": "function_definition", "scope": "run_pipeline", "content": "def run_pipeline(): pass", "start_line": 1},
+        {"file_path": "tools/cli.py", "node_type": "function_definition", "scope": "main", "content": "def main(): pass", "start_line": 1},
+    ]
+    map_path = generate_repo_map(tmp_path, records)
+    text = map_path.read_text(encoding="utf-8")
+    assert "**src/**" in text
+    assert "run_pipeline" in text
+    assert "**tools/**" in text
+    assert "Section 0 Very Long Title" not in text

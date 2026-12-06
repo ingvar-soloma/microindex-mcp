@@ -1,0 +1,122 @@
+[
+  {
+    "id": "code_01_pricing_model_tier",
+    "category": "multi_file_code",
+    "group": "multi_file_code",
+    "title": "Add OpenAI pricing tiers and --list-models CLI flag",
+    "prompt": "Implement support for listing known model pricing tiers across pricing, CLI, and tests:\n1. In `tools/ag_analytics/pricing.py`: add `\"gpt-4o-mini\": (0.15, 0.60)` and `\"gpt-4o\": (2.50, 10.00)` to `MODEL_PRICING_PER_1M_USD`, and add `list_known_models() -> list[str]` returning a sorted, deduplicated list of normalized model names from `MODEL_PRICING_PER_1M_USD`, `LONG_CONTEXT_PRICING_PER_1M_USD`, and `SCHEDULED_PRICING_UPDATES`.\n2. In `tools/ag_analytics/cli.py`: add a `--list-models` CLI flag in `main()` that prints each model from `list_known_models()` along with its `(input, output)` USD/1M rate (one model per line) and exits with code `0`.\n3. In `tests/test_ag_analytics.py`: add unit tests covering `list_known_models()`, `gpt-4o-mini` / `gpt-4o` pricing lookup, and `cli_main([\"--list-models\"])`.",
+    "target_files": [
+      "tools/ag_analytics/pricing.py",
+      "tools/ag_analytics/cli.py",
+      "tests/test_ag_analytics.py"
+    ],
+    "max_turns": 14,
+    "expected_min_files_changed": 3,
+    "validator_python": "import contextlib, io\nfrom tools.ag_analytics.pricing import get_model_pricing, is_known_model, list_known_models\nfrom tools.ag_analytics.cli import main as cli_main\nassert get_model_pricing('gpt-4o-mini') == (0.15, 0.60)\nassert get_model_pricing('gpt-4o') == (2.50, 10.00)\nassert is_known_model('gpt-4o-mini') is True\nmodels = list_known_models()\nassert isinstance(models, list) and models == sorted(set(models))\nassert 'gpt-4o-mini' in models and 'gemini-4-neon' in models\nbuf = io.StringIO()\nwith contextlib.redirect_stdout(buf):\n    rc = cli_main(['--list-models'])\nout = buf.getvalue()\nassert rc == 0\nassert 'gpt-4o-mini' in out and 'gemini-4-neon' in out\nprint('validator code_01 ok')",
+    "validator_pytest": [
+      "tests/test_ag_analytics.py"
+    ]
+  },
+  {
+    "id": "code_02_config_redaction_prefix",
+    "category": "multi_file_code",
+    "group": "multi_file_code",
+    "title": "Extend secret redaction for Anthropic keys and track redacted_values in IndexStats",
+    "prompt": "Extend zero-trust config redaction and expose redaction counts in indexing stats:\n1. In `src/config_indexer.py`: add `\".tfstate\"` to `_IGNORED_CONFIG_SUFFIXES`; extend `_KNOWN_SECRET_PREFIX_RE` so Anthropic keys (`sk-ant-[A-Za-z0-9_-]{12,}`) are detected and redacted to `REDACTED` even under generic keys; add `count_redacted_values(text: str) -> int` returning `text.count(REDACTED)`.\n2. In `src/indexer.py`: add `redacted_values: int = 0` field to `IndexStats` and compute it in `update_index(...)` as the sum of `count_redacted_values(rec[\"content\"])` across `desired_records.values()`.\n3. In `tests/test_doc_config_chunking.py`: add unit tests verifying `.tfstate` is ignored, `sk-ant-...` tokens are redacted, `count_redacted_values` counts occurrences, and `update_index` reports `stats.redacted_values >= 1` for a project containing a redacted secret.",
+    "target_files": [
+      "src/config_indexer.py",
+      "src/indexer.py",
+      "tests/test_doc_config_chunking.py"
+    ],
+    "max_turns": 14,
+    "expected_min_files_changed": 3,
+    "validator_python": "import tempfile\nfrom pathlib import Path\nfrom src.config_indexer import REDACTED, count_redacted_values, is_ignored_config_file, redact_config_content\nfrom src.indexer import IndexStats, update_index\nfrom src.embeddings import EmbeddingProvider\n\nclass _TinyEmbed(EmbeddingProvider):\n    provider_name = 'stub'\n    model_name = 'stub-4d'\n    dimension = 4\n    def embed(self, texts):\n        return [[0.5, 0.5, 0.5, 0.5] for _ in texts]\n\nassert is_ignored_config_file(Path('infra/terraform.tfstate')) is True\nsecret = 'sk-ant-api03-1234567890abcdef'\nred = redact_config_content('{\"note\": \"' + secret + '\"}', file_path='cfg.json')\nassert REDACTED in red and secret not in red\nassert count_redacted_values(f'a={REDACTED}\\nb={REDACTED}') == 2\nwith tempfile.TemporaryDirectory() as tmp:\n    p = Path(tmp) / 'proj'\n    p.mkdir()\n    (p / 'config.json').write_text('{\"api_key\": \"' + secret + '\"}', encoding='utf-8')\n    stats = update_index(p, embedder=_TinyEmbed(), include_configs=True)\n    assert isinstance(stats, IndexStats)\n    assert stats.redacted_values >= 1\nprint('validator code_02 ok')",
+    "validator_pytest": [
+      "tests/test_doc_config_chunking.py"
+    ]
+  },
+  {
+    "id": "code_03_repo_map_stats_footer",
+    "category": "multi_file_code",
+    "group": "multi_file_code",
+    "title": "Add repo map summary stats and --map-max-tokens CLI pass-through",
+    "prompt": "Add deterministic repo map summary metrics and configurable token budget:\n1. In `src/repo_map.py`: add `summarize_repo_map_stats(records) -> dict[str, int]` returning `{\"files\": <unique file count>, \"chunks\": <total chunks>, \"modules\": <unique top-level groups>}` (accepting either a `dict` or `list` of chunk records), and in `generate_repo_map(...)` include a compact line `**Totals:** <files> files, <chunks> chunks across <modules> modules.` right after the auto-generated HTML comment line (respecting `max_tokens`).\n2. In `src/indexer.py`: add keyword parameter `map_max_tokens: int = DEFAULT_MAP_MAX_TOKENS` to `update_index(...)` (passed to `generate_repo_map(..., max_tokens=map_max_tokens)`) and add `--map-max-tokens` (`type=int, default=DEFAULT_MAP_MAX_TOKENS`) CLI option in `main()`.\n3. In `tests/test_v2_hybrid.py`: add unit tests covering `summarize_repo_map_stats`, the `**Totals:**` summary line in `.microindex/REPO_MAP.md`, and `map_max_tokens` pass-through in `update_index`.",
+    "target_files": [
+      "src/repo_map.py",
+      "src/indexer.py",
+      "tests/test_v2_hybrid.py"
+    ],
+    "max_turns": 14,
+    "expected_min_files_changed": 3,
+    "validator_python": "import inspect, subprocess, sys, tempfile\nfrom pathlib import Path\nfrom src.repo_map import generate_repo_map, summarize_repo_map_stats\nfrom src.indexer import update_index\n\nrecords = [\n    {'file_path': 'src/a.py', 'node_type': 'function_definition', 'scope': 'fn_a', 'content': 'def fn_a(): pass', 'start_line': 1},\n    {'file_path': 'src/a.py', 'node_type': 'function_definition', 'scope': 'fn_b', 'content': 'def fn_b(): pass', 'start_line': 5},\n    {'file_path': 'README.md', 'node_type': 'doc:md_section', 'scope': 'README.md', 'content': '# Hi', 'start_line': 1},\n]\nst = summarize_repo_map_stats(records)\nassert st == {'files': 2, 'chunks': 3, 'modules': 2}, st\nwith tempfile.TemporaryDirectory() as tmp:\n    proj = Path(tmp) / 'repo'\n    proj.mkdir()\n    out_path = generate_repo_map(proj, records)\n    txt = out_path.read_text(encoding='utf-8')\n    assert '**Totals:**' in txt and '2 files' in txt and '3 chunks' in txt\nassert 'map_max_tokens' in inspect.signature(update_index).parameters\nproc = subprocess.run([sys.executable, '-m', 'src.indexer', '--help'], capture_output=True, text=True, check=False)\nassert proc.returncode == 0 and '--map-max-tokens' in proc.stdout\nprint('validator code_03 ok')",
+    "validator_pytest": [
+      "tests/test_v2_hybrid.py"
+    ]
+  },
+  {
+    "id": "code_04_ag_max_cost_filter",
+    "category": "multi_file_code",
+    "group": "multi_file_code",
+    "title": "Add high_cost_sessions_count metric and --min-cost filter to ag_analytics",
+    "prompt": "Track high-cost sessions (>= $5.00) and support filtering by minimum session cost:\n1. In `tools/ag_analytics/metrics.py`: add `high_cost_sessions_count: int = 0` to `BatchAuditReport`, computed in `aggregate_batch(...)` as the count of analyzed sessions with `est_cost_usd >= 5.0`.\n2. In `tools/ag_analytics/batch.py`: include `\"high_cost_sessions_count\": report.high_cost_sessions_count` inside the `\"summary\"` dict in `export_batch_json(...)`.\n3. In `tools/ag_analytics/cli.py`: add `--min-cost` (`type=float, default=None`) in `main()` and add `min_cost: float | None = None` parameter to `_filter_stats(...)` so sessions with `s.est_cost_usd < min_cost` are filtered out when `min_cost is not None`.\n4. In `tests/test_ag_analytics.py`: add unit tests covering `high_cost_sessions_count` in `aggregate_batch` / `export_batch_json` and `_filter_stats(..., min_cost=5.0)`.",
+    "target_files": [
+      "tools/ag_analytics/metrics.py",
+      "tools/ag_analytics/batch.py",
+      "tools/ag_analytics/cli.py",
+      "tests/test_ag_analytics.py"
+    ],
+    "max_turns": 16,
+    "expected_min_files_changed": 4,
+    "validator_python": "import json, subprocess, sys, tempfile\nfrom pathlib import Path\nfrom tools.ag_analytics.parser import ConversationStats, StepMetric\nfrom tools.ag_analytics.metrics import aggregate_batch\nfrom tools.ag_analytics.batch import export_batch_json\nfrom tools.ag_analytics.cli import _filter_stats\n\nlow = ConversationStats(\n    conv_id='c_low', transcript_path=Path('/tmp/low.jsonl'), project_name='p', has_telemetry=True,\n    steps=[StepMetric(step_index=1, created_at='2026-06-01T00:00:00Z', model='gemini-4-neon', uncached_input_tokens=100_000, cache_read_tokens=0, output_tokens=10_000)],\n)\nhigh = ConversationStats(\n    conv_id='c_high', transcript_path=Path('/tmp/high.jsonl'), project_name='p', has_telemetry=True,\n    steps=[StepMetric(step_index=1, created_at='2026-06-01T00:00:00Z', model='gemini-4-neon', uncached_input_tokens=1_500_000, cache_read_tokens=0, output_tokens=100_000)],\n)\nassert low.est_cost_usd < 5.0 and high.est_cost_usd >= 5.0\nrep = aggregate_batch([low, high])\nassert rep.high_cost_sessions_count == 1\nwith tempfile.TemporaryDirectory() as tmp:\n    out = Path(tmp) / 'batch.json'\n    export_batch_json(rep, out)\n    data = json.loads(out.read_text(encoding='utf-8'))\n    assert data['summary']['high_cost_sessions_count'] == 1\nfiltered = _filter_stats([low, high], None, None, None, min_cost=5.0)\nassert [s.conv_id for s in filtered] == ['c_high']\nproc = subprocess.run([sys.executable, '-m', 'tools.ag_analytics', '--help'], capture_output=True, text=True, check=False)\nassert proc.returncode == 0 and '--min-cost' in proc.stdout\nprint('validator code_04 ok')",
+    "validator_pytest": [
+      "tests/test_ag_analytics.py"
+    ]
+  },
+  {
+    "id": "blindspot_01_config_ide_profiles",
+    "category": "ast_blindspot_config",
+    "group": "ast_blindspot",
+    "title": "Add review-readonly profile across IDE JSON configs and validate-configs Makefile target",
+    "prompt": "Update the IDE MCP profile templates and Makefile validation target:\n1. In `templates/ide-configs/antigravity.json`, `templates/ide-configs/claude-code.json`, and `templates/ide-configs/cursor.json`: add a top-level `\"review-readonly\"` profile containing ONLY the MicroIndex server (`MicroIndex` in `antigravity.json` and `claude-code.json`, `microindex` in `cursor.json`), matching each file's `coding-minimal` structure and adding `\"MICROINDEX_READ_ONLY\": \"1\"` to its `env` dict. Keep `\"coding-minimal\"` and `\"full-debug\"` intact.\n2. In `Makefile`: add a `validate-configs` target (and include `validate-configs` in `.PHONY`) that validates `templates/ide-configs/*.json` and `templates/mcp_config.example.json` parse as valid JSON using `$(PYTHON)`.",
+    "target_files": [
+      "templates/ide-configs/antigravity.json",
+      "templates/ide-configs/claude-code.json",
+      "templates/ide-configs/cursor.json",
+      "Makefile"
+    ],
+    "max_turns": 12,
+    "expected_min_files_changed": 4,
+    "validator_python": "import json, subprocess\nfrom pathlib import Path\n\nfor fp, srv_key in [\n    ('templates/ide-configs/antigravity.json', 'MicroIndex'),\n    ('templates/ide-configs/claude-code.json', 'MicroIndex'),\n    ('templates/ide-configs/cursor.json', 'microindex'),\n]:\n    data = json.loads(Path(fp).read_text(encoding='utf-8'))\n    assert 'coding-minimal' in data and 'full-debug' in data and 'review-readonly' in data, fp\n    servers = data['review-readonly']['mcpServers']\n    assert list(servers.keys()) == [srv_key], (fp, servers)\n    assert servers[srv_key]['env'].get('MICROINDEX_READ_ONLY') == '1', fp\n\nmk = Path('Makefile').read_text(encoding='utf-8')\nassert 'validate-configs:' in mk and 'validate-configs' in mk\nproc = subprocess.run(['make', '-n', 'validate-configs'], capture_output=True, text=True, check=False)\nassert proc.returncode == 0, proc.stderr\nprint('validator blindspot_01 ok')",
+    "validator_pytest": []
+  },
+  {
+    "id": "blindspot_02_docs_cli_and_ide",
+    "category": "ast_blindspot_docs",
+    "group": "ast_blindspot",
+    "title": "Document CI bypass and review-readonly IDE profile in Markdown docs",
+    "prompt": "Update the CLI compression guide and IDE profiles documentation:\n1. In `docs/cli-output-compression.md`: add a concise subsection `### 4. CI / GitHub Actions Usage` (under Option A or at the end of Option A) explaining how to disable output truncation in CI with `MI_FULL=1` or `scripts/mi-run --full` while keeping local agent runs compact. Preserve existing sections.\n2. In `templates/ide-configs/README.md`: add a row for `review-readonly` (only `MicroIndex`, `2` tools, read-only code review / PR audit) to the `## Профілі` Markdown table, and add a short `### 4. Перевірка JSON-профілів` subsection with a `python3 -m json.tool` check command. Preserve all existing sections and rows.",
+    "target_files": [
+      "docs/cli-output-compression.md",
+      "templates/ide-configs/README.md"
+    ],
+    "max_turns": 10,
+    "expected_min_files_changed": 2,
+    "validator_python": "import re\nfrom pathlib import Path\n\ndoc1 = Path('docs/cli-output-compression.md').read_text(encoding='utf-8')\nassert 'Option A' in doc1 and 'Option B' in doc1\nassert re.search(r'^#{2,4}\\s+.*CI.*GitHub Actions', doc1, re.MULTILINE)\nassert 'MI_FULL=1' in doc1 and 'scripts/mi-run --full' in doc1\n\ndoc2 = Path('templates/ide-configs/README.md').read_text(encoding='utf-8')\nassert 'coding-minimal' in doc2 and 'full-debug' in doc2\ntable_rows = [ln for ln in doc2.splitlines() if ln.strip().startswith('|') and 'review-readonly' in ln]\nassert table_rows and 'MicroIndex' in table_rows[0]\nassert 'json.tool' in doc2\nprint('validator blindspot_02 ok')",
+    "validator_pytest": []
+  },
+  {
+    "id": "blindspot_03_schema_queries_and_sync",
+    "category": "ast_blindspot_schema",
+    "group": "ast_blindspot",
+    "title": "Extend benchmark query schema and mcp_config.example.json provider template",
+    "prompt": "Extend structured JSON schemas without breaking existing entries:\n1. In `benchmarks/queries_polyglot.json`: append a 7th query object with `\"id\": \"q7_billing_telemetry_flow\"`, `\"category\": \"cross_stack\"`, `\"expected_files\": [\"backend/app/Services/OrderBillingService.php\", \"frontend/src/components/TelemetryWidget.vue\"]`, `\"expected_terms\": [\"OrderBillingService\", \"TelemetryWidget\"]`, `\"grep_keywords\": [\"billing\", \"telemetry\"]`, and a natural-language `\"query\"` describing billing and latency telemetry correlation. Keep all 6 existing entries intact.\n2. In `templates/mcp_config.example.json`: add a top-level `\"anthropic_claude_desktop_mcp_json\"` object matching the `\"mcpServers\": {\"MicroIndex\": {...}}` structure of `\"claude_code_or_project_mcp_json\"`, and add `\"voyage\"` inside `\"optional_embedding_provider_envs\"` with `\"MICROINDEX_EMBEDDING_PROVIDER\": \"openai\"`, `\"MICROINDEX_EMBEDDING_MODEL\": \"voyage-code-3\"`, `\"OPENAI_API_KEY\": \"pa-...\"`, and `\"OPENAI_BASE_URL\": \"https://api.voyageai.com/v1\"`. Keep all existing keys intact.",
+    "target_files": [
+      "benchmarks/queries_polyglot.json",
+      "templates/mcp_config.example.json"
+    ],
+    "max_turns": 10,
+    "expected_min_files_changed": 2,
+    "validator_python": "import json\nfrom pathlib import Path\n\nq = json.loads(Path('benchmarks/queries_polyglot.json').read_text(encoding='utf-8'))\nassert isinstance(q, list) and len(q) == 7, len(q)\nfor item in q:\n    for k in ('id', 'category', 'query', 'expected_files', 'expected_terms', 'grep_keywords'):\n        assert item.get(k), (item, k)\nq7 = q[6]\nassert q7['id'] == 'q7_billing_telemetry_flow'\nassert q7['category'] == 'cross_stack'\nassert q7['expected_files'] == ['backend/app/Services/OrderBillingService.php', 'frontend/src/components/TelemetryWidget.vue']\nassert q7['expected_terms'] == ['OrderBillingService', 'TelemetryWidget']\nassert q7['grep_keywords'] == ['billing', 'telemetry']\n\ncfg = json.loads(Path('templates/mcp_config.example.json').read_text(encoding='utf-8'))\nassert 'claude_code_or_project_mcp_json' in cfg\nassert 'anthropic_claude_desktop_mcp_json' in cfg\nmi = cfg['anthropic_claude_desktop_mcp_json']['mcpServers']['MicroIndex']\nassert 'command' in mi and 'args' in mi and 'env' in mi\nassert cfg['optional_embedding_provider_envs']['voyage'] == {\n    'MICROINDEX_EMBEDDING_PROVIDER': 'openai',\n    'MICROINDEX_EMBEDDING_MODEL': 'voyage-code-3',\n    'OPENAI_API_KEY': 'pa-...',\n    'OPENAI_BASE_URL': 'https://api.voyageai.com/v1',\n}\nprint('validator blindspot_03 ok')",
+    "validator_pytest": []
+  }
+]

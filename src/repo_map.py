@@ -73,8 +73,11 @@ def generate_repo_map(
                         config_keys.append(key)
             continue
 
+        if node_type.startswith("doc:"):
+            continue
+
         sym = _top_level_symbol(scope)
-        if sym and sym not in seen_symbols[group]:
+        if sym and len(sym) <= 48 and sym not in seen_symbols[group]:
             seen_symbols[group].add(sym)
             dir_symbols[group].append(sym)
 
@@ -89,7 +92,9 @@ def generate_repo_map(
     for group in sorted(dir_files.keys()):
         fcount = len(dir_files[group])
         ccount = dir_chunks[group]
-        syms = dir_symbols.get(group, [])[:8]
+        all_syms = dir_symbols.get(group, [])
+        public_syms = [s for s in all_syms if not s.startswith("_")]
+        syms = (public_syms or all_syms)[:6]
         sym_suffix = f" — `{', '.join(syms)}`" if syms else ""
         candidate_line = f"- **{group}** ({fcount} files, {ccount} chunks){sym_suffix}"
         if _estimate_tokens("\n".join(lines + [candidate_line])) <= max_tokens - 40:

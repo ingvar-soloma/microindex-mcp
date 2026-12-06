@@ -40,6 +40,7 @@ _DEFAULT_CONFIG: dict[str, Path | None] = {
     "db_dir": None,
 }
 _TABLE_CACHE: dict[Path, tuple[Any, int | None]] = {}
+_FILE_CHUNK_COUNTS_CACHE: dict[Path, tuple[dict[str, int], int | None]] = {}
 _EMBEDDER_CACHE: dict[tuple[str, str], EmbeddingProvider] = {}
 AUDIT_LOG = Path.home() / ".gemini" / "antigravity" / "microindex_audit.jsonl"
 
@@ -70,6 +71,7 @@ def configure_server(
     _DEFAULT_CONFIG["project_dir"] = resolved_project
     _DEFAULT_CONFIG["db_dir"] = resolved_db
     _TABLE_CACHE.clear()
+    _FILE_CHUNK_COUNTS_CACHE.clear()
 
 
 def _resolve_target(project_dir: str = "") -> tuple[Path, Path]:
@@ -148,6 +150,110 @@ def _ensure_initialized(project_dir: str = "") -> tuple[Path, Any, EmbeddingProv
     return db_dir, table, embedder
 
 
+_SIGNATURE_PREFIXES = (
+    "def ",
+    "async def ",
+    "class ",
+    "function ",
+    "async function ",
+    "export ",
+    "public ",
+    "private ",
+    "protected ",
+    "func ",
+    "interface ",
+    "type ",
+    "const ",
+    "let ",
+    "var ",
+    "struct ",
+    "enum ",
+    "trait ",
+    "impl ",
+)
+
+
+def _get_file_chunk_counts(db_dir: Path) -> dict[str, int]:
+    """Return cached per-file chunk counts from index_state.json."""
+    current_mtime = _state_mtime_ns(db_dir)
+    cached = _FILE_CHUNK_COUNTS_CACHE.get(db_dir)
+    if cached is not None and current_mtime is not None and cached[1] == current_mtime:
+        return cached[0]
+
+    state = _load_state(db_dir / "index_state.json")
+    chunks = state.get("chunks")
+    counts: dict[str, int] = {}
+    if isinstance(chunks, dict):
+        for meta in chunks.values():
+            if isinstance(meta, dict):
+                fp = meta.get("file_path")
+                if isinstance(fp, str) and fp:
+                    counts[fp] = counts.get(fp, 0) + 1
+    _FILE_CHUNK_COUNTS_CACHE[db_dir] = (counts, current_mtime)
+    return counts
+
+
+def _build_search_footer(hits: list[dict[str, Any]], db_dir: Path) -> str:
+    """Build a compact 1-line (<30 tokens) tip pointing to get_code_chunk."""
+    returned_per_file: dict[str, int] = {}
+    for hit in hits:
+        fp = str(hit.get("file_path") or "")
+        if fp:
+            returned_per_file[fp] = returned_per_file.get(fp, 0) + 1
+    if not returned_per_file:
+        return ""
+
+    total_per_file = _get_file_chunk_counts(db_dir)
+    with_more = [
+        (fp, total_per_file[fp] - ret)
+        for fp, ret in returned_per_file.items()
+        if total_per_file.get(fp, 0) > ret
+    ]
+
+    if not with_more:
+        first_fp = next(iter(returned_per_file))
+        return (
+            f'Tip: use get_code_chunk(file_path="{first_fp}", summary_only=True) '
+            "instead of full read_file."
+        )
+
+    if len(with_more) == 1:
+        fp, more = with_more[0]
+        return (
+            f'Tip: get_code_chunk(file_path="{fp}", summary_only=True) '
+            f"(+{more} chunks) instead of full read_file."
+        )
+
+    prefix = "Tip: get_code_chunk(..., summary_only=True) for more: "
+    parts: list[str] = []
+    budget = 105 - len(prefix)
+    used = 0
+    for fp, more in with_more:
+        item = f"{fp} (+{more})"
+        sep = 2 if parts else 0
+        if parts and used + sep + len(item) > budget:
+            break
+        parts.append(item)
+        used += sep + len(item)
+    return prefix + ", ".join(parts)
+
+
+def _extract_chunk_signature(content: str, max_len: int = 100) -> str:
+    """Return a compact single-line signature/header for summary_only output."""
+    lines = [line.strip() for line in content.splitlines() if line.strip()]
+    if not lines:
+        return ""
+    chosen = lines[0]
+    if chosen.startswith("@"):
+        for candidate in lines[1:6]:
+            if candidate.startswith(_SIGNATURE_PREFIXES):
+                chosen = candidate
+                break
+    if len(chosen) > max_len:
+        chosen = chosen[: max_len - 3].rstrip() + "..."
+    return chosen
+
+
 @mcp.tool()
 def search_code(query: str, top_k: int = 5, project_dir: str = "") -> str:
     """Semantic AST code search. Pass project_dir when using a centralized MCP across repos."""
@@ -185,6 +291,9 @@ def search_code(query: str, top_k: int = 5, project_dir: str = "") -> str:
             f"({scope_part}{hit['node_type']}, score={hit['score']})"
         )
         sections.append(f"{header}\n```\n{hit['content']}\n```")
+    footer = _build_search_footer(hits, db_dir)
+    if footer:
+        sections.append(footer)
     response = "\n\n".join(sections)
     _log_mcp_call(
         "search_code",
@@ -195,8 +304,15 @@ def search_code(query: str, top_k: int = 5, project_dir: str = "") -> str:
 
 
 @mcp.tool()
-def get_code_chunk(file_path: str, node_type: str = "", project_dir: str = "") -> str:
-    """Retrieve indexed AST chunks for a known file path instead of reading the whole file."""
+def get_code_chunk(
+    file_path: str,
+    node_type: str = "",
+    project_dir: str = "",
+    summary_only: bool = False,
+) -> str:
+    """Retrieve indexed AST chunks for a known file path instead of reading the whole file.
+    Pass summary_only=True to get a compact skeleton (signatures + line ranges) first.
+    """
     if not file_path or not file_path.strip():
         return "file_path must not be empty."
 
@@ -218,23 +334,43 @@ def get_code_chunk(file_path: str, node_type: str = "", project_dir: str = "") -
         response = f"No indexed AST chunks found for '{file_path}'{filter_msg}."
         _log_mcp_call(
             "get_code_chunk",
-            {"file_path": file_path, "node_type": node_type, "project_dir": project_dir},
+            {
+                "file_path": file_path,
+                "node_type": node_type,
+                "project_dir": project_dir,
+                "summary_only": summary_only,
+            },
             response,
         )
         return response
 
-    sections: list[str] = []
-    for chunk in chunks:
-        scope_part = f"scope={chunk['scope']}, " if chunk.get("scope") else ""
-        header = (
-            f"{chunk['file_path']}:{chunk['start_line']}-{chunk['end_line']} "
-            f"({scope_part}{chunk['node_type']})"
-        )
-        sections.append(f"{header}\n```\n{chunk['content']}\n```")
-    response = "\n\n".join(sections)
+    if summary_only:
+        lines = [f"{chunks[0]['file_path']} ({len(chunks)} chunks):"]
+        for chunk in chunks:
+            scope_tag = f" {chunk['scope']}" if chunk.get("scope") else ""
+            sig = _extract_chunk_signature(chunk["content"])
+            lines.append(
+                f"- L{chunk['start_line']}-{chunk['end_line']} [{chunk['node_type']}]{scope_tag}: {sig}"
+            )
+        response = "\n".join(lines)
+    else:
+        sections: list[str] = []
+        for chunk in chunks:
+            scope_part = f"scope={chunk['scope']}, " if chunk.get("scope") else ""
+            header = (
+                f"{chunk['file_path']}:{chunk['start_line']}-{chunk['end_line']} "
+                f"({scope_part}{chunk['node_type']})"
+            )
+            sections.append(f"{header}\n```\n{chunk['content']}\n```")
+        response = "\n\n".join(sections)
     _log_mcp_call(
         "get_code_chunk",
-        {"file_path": file_path, "node_type": node_type, "project_dir": project_dir},
+        {
+            "file_path": file_path,
+            "node_type": node_type,
+            "project_dir": project_dir,
+            "summary_only": summary_only,
+        },
         response,
     )
     return response

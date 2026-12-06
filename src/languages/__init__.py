@@ -44,6 +44,7 @@ _MAJOR_NODE_MARKERS = (
     "module",
     "namespace",
     "export",
+    "decorated_definition",
 )
 
 
@@ -83,7 +84,7 @@ class TreeSitterExtractor(BaseLanguageExtractor):
     @staticmethod
     def _extract_node_name(source_bytes: bytes, node: Node) -> str:
         """Return the identifier name of a major AST definition node, if present."""
-        for field in ("name", "declarator"):
+        for field in ("name", "declarator", "definition"):
             child = node.child_by_field_name(field)
             if child is not None:
                 if child.type in ("identifier", "type_identifier", "property_identifier", "name"):

@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+# mi-run: Zero-dependency CLI output compressor for AI coding agents.
+#
+# Usage:
+#   scripts/mi-run [--full] <command> [args...]
+#   MI_FULL=1 scripts/mi-run <command> [args...]
+#
+# Behavior:
+#   - By default, captures stdout+stderr and, if output exceeds 80 lines,
+#     keeps the first 40 lines + omitted-line counter + last 30 lines.
+#   - For pytest invocations, automatically appends `--tb=short -q`
+#     (unless already provided or `--full` is set).
+#   - Preserves the wrapped command's exact exit code.
+#   - Pass `--full` (first arg) or `MI_FULL=1` to bypass compression.
+
+set -u
+
+if [ "$#" -eq 0 ]; then
+    echo "Usage: mi-run [--full] <command> [args...]" >&2
+    exit 2
+fi
+
+FULL_MODE="${MI_FULL:-0}"
+if [ "$1" = "--full" ]; then
+    FULL_MODE=1
+    shift
+fi
+
+if [ "$#" -eq 0 ]; then
+    echo "Usage: mi-run [--full] <command> [args...]" >&2
+    exit 2
+fi
+
+if [ "$FULL_MODE" = "1" ]; then
+    exec "$@"
+fi
+
+CMD="$1"
+CMD_BASE="$(basename "$CMD")"
+ARGS=("$@")
+
+# Auto-compact pytest output unless caller already passed -q/--quiet/--tb=...
+is_pytest=0
+if [ "$CMD_BASE" = "pytest" ] || [ "$CMD_BASE" = "py.test" ]; then
+    is_pytest=1
+elif [[ "$CMD_BASE" == python* ]] && [ "$#" -ge 3 ] && [ "${2:-}" = "-m" ] && [ "${3:-}" = "pytest" ]; then
+    is_pytest=1
+fi
+
+if [ "$is_pytest" -eq 1 ]; then
+    has_q=0
+    has_tb=0
+    for arg in "${ARGS[@]:1}"; do
+        case "$arg" in
+            -q|--quiet|-qq|-qqq) has_q=1 ;;
+            --tb=*) has_tb=1 ;;
+        esac
+    done
+    [ "$has_q" -eq 0 ] && ARGS+=("-q")
+    [ "$has_tb" -eq 0 ] && ARGS+=("--tb=short")
+fi
+
+TMP_OUT="$(mktemp "${TMPDIR:-/tmp}/mi-run.XXXXXX")"
+trap 'rm -f "$TMP_OUT"' EXIT
+
+"${ARGS[@]}" >"$TMP_OUT" 2>&1
+EXIT_CODE=$?
+
+TOTAL_LINES="$(wc -l < "$TMP_OUT" | tr -d ' ')"
+
+if [ "$TOTAL_LINES" -le 80 ]; then
+    cat "$TMP_OUT"
+else
+    OMITTED=$((TOTAL_LINES - 70))
+    head -n 40 "$TMP_OUT"
+    printf '\n... [%d lines omitted out of %d; re-run with `mi-run --full ...` or `MI_FULL=1` for full output] ...\n\n' "$OMITTED" "$TOTAL_LINES"
+    tail -n 30 "$TMP_OUT"
+fi
+
+exit "$EXIT_CODE"

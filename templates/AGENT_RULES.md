@@ -17,8 +17,8 @@ To prevent context-window bloat and eliminate blind full-file scans, follow thes
 5. **Use `.microindex/REPO_MAP.md` & Respect Redacted Configs:**
    If `.microindex/REPO_MAP.md` exists, read it once for high-level module orientation. Never bypass `***REDACTED***` masks by reading raw `.env` files directly.
 
-6. **Bound `run_command` Output:**
-   Cap verbose test, build, and log output (`--quiet`, `-q`, `--tb=short`, `--maxfail=3`, or `| tail -n 50` / `| head -n 60`) so noisy stdout never floods the context window.
+6. **Compress & Bound `run_command` Output:**
+   Keep noisy CLI output (`git`, `pytest`, `npm`, `cargo`, `docker`, `grep`) compact via `rtk` (if installed) or the `scripts/mi-run` fallback (caps output > 80 lines to `head -n 40` + omitted-line count + `tail -n 30`, and adds `--tb=short -q` for `pytest`), or pass `--quiet` / `-q` / `--maxfail=3` directly. Use `--full` (or `MI_FULL=1`) only when full raw output is required.
 
 7. **Avoid Serial Edit Bursts & Long-Session Bloat:**
    Batch multiple edits to the same file into a single multi-edit call rather than issuing serial single-line edits (`>= 4` edits in one turn). Keep sessions focused and wrap up with a concise handoff before context grows past ~80k tokens.

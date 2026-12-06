@@ -232,8 +232,9 @@ make index TARGET=/path/to/your-project PROVIDER=ollama MODEL=nomic-embed-text
 
 Indexing alone is only half the win — **Agentic Governance** forces your AI assistant to query the AST index *before* calling `grep` or `read_file`:
 
-- [`templates/AGENT_RULES.md`](templates/AGENT_RULES.md) — 4 strict rules banning blind full-file scans during discovery.
+- [`templates/AGENT_RULES.md`](templates/AGENT_RULES.md) — 7 strict rules banning blind full-file scans and noisy terminal floods.
 - [`templates/SKILL.md`](templates/SKILL.md) — 4-step context-preparation runbook (`search_code` → `get_code_chunk` → bounded `start_line..end_line` → edit & re-index).
+- [`docs/cli-output-compression.md`](docs/cli-output-compression.md) — `rtk` (Rust Token Killer) + `scripts/mi-run` fallback to cut noisy terminal output by 70%+ (`--full` to bypass).
 
 | AI Client | Where to Copy `AGENT_RULES.md` | Where to Copy `SKILL.md` |
 | --- | --- | --- |

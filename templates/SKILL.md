@@ -34,5 +34,5 @@ If you must inspect lines not covered by `get_code_chunk` (e.g., top-level impor
 ## Step 4: Implement Cleanly, Cap Output & Keep Sessions Lean
 
 - Batch multiple edits to the same file into a single multi-edit call rather than issuing serial single-line edits (`>= 4` edits in one turn).
-- Bound `run_command` output (`--quiet`, `-q`, `--tb=short`, `--maxfail=3`, or `| tail -n 50` / `| head -n 60`) so noisy stdout never bloats context.
+- Compress `run_command` output via `rtk` (if installed) or `scripts/mi-run` (caps > 80 lines to `head -n 40` + `tail -n 30`, adds `--tb=short -q` for `pytest`; pass `--full` only when raw output is needed), or use `--quiet` / `-q` / `--maxfail=3` directly.
 - Keep sessions focused (wrap up / handoff before context grows past ~80k tokens), and refresh the incremental index (`make index TARGET=<project>`) after major file additions or refactors.

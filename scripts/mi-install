@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Global wrapper for tools/install_repo.py (symlinked into ~/.local/bin/mi-install).
+set -euo pipefail
+
+SOURCE="${BASH_SOURCE[0]}"
+while [ -L "$SOURCE" ]; do
+  DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
+  TARGET="$(readlink "$SOURCE")"
+  case "$TARGET" in
+    /*) SOURCE="$TARGET" ;;
+    *)  SOURCE="$DIR/$TARGET" ;;
+  esac
+done
+
+REPO_DIR="$(cd -P "$(dirname "$SOURCE")/.." && pwd)"
+PY="$REPO_DIR/.venv/bin/python"
+if [ ! -x "$PY" ]; then
+  PY="$(command -v python3)"
+fi
+
+export PYTHONPATH="$REPO_DIR${PYTHONPATH:+:$PYTHONPATH}"
+exec "$PY" -u "$REPO_DIR/tools/install_repo.py" "$@"

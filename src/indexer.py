@@ -16,7 +16,12 @@ from typing import Any
 
 import lancedb
 
-from src.config_indexer import extract_config_chunks, is_env_file, is_safe_config_file
+from src.config_indexer import (
+    MAX_CONFIG_BYTES,
+    extract_config_chunks,
+    is_env_file,
+    is_safe_config_file,
+)
 from src.embeddings import EmbeddingProvider, create_embedding_provider
 from src.languages.registry import get_extractor
 from src.repo_map import generate_repo_map
@@ -106,12 +111,13 @@ def _is_indexable_file(
     *,
     include_configs: bool,
     include_env: bool,
+    max_config_bytes: int = MAX_CONFIG_BYTES,
 ) -> bool:
     if not full_path.is_file():
         return False
     if include_env and is_env_file(full_path):
         return True
-    if include_configs and is_safe_config_file(full_path, rel_path):
+    if include_configs and is_safe_config_file(full_path, rel_path, max_bytes=max_config_bytes):
         return True
     if rel_path.name.startswith("."):
         return False
@@ -123,6 +129,7 @@ def discover_source_files(
     *,
     include_configs: bool = True,
     include_env: bool = False,
+    max_config_bytes: int = MAX_CONFIG_BYTES,
 ) -> list[Path]:
     """Walk project_dir returning sorted supported source & config files, respecting .gitignore."""
     try:
@@ -144,7 +151,13 @@ def discover_source_files(
             if _has_ignored_part(rel, allow_dot_file=True):
                 continue
             full_path = project_dir / rel
-            if _is_indexable_file(full_path, rel, include_configs=include_configs, include_env=include_env):
+            if _is_indexable_file(
+                full_path,
+                rel,
+                include_configs=include_configs,
+                include_env=include_env,
+                max_config_bytes=max_config_bytes,
+            ):
                 files.append(full_path)
         if include_env:
             for candidate in project_dir.iterdir():
@@ -159,7 +172,13 @@ def discover_source_files(
         for fname in sorted(filenames):
             full_path = root_path / fname
             rel = full_path.relative_to(project_dir)
-            if _is_indexable_file(full_path, rel, include_configs=include_configs, include_env=include_env):
+            if _is_indexable_file(
+                full_path,
+                rel,
+                include_configs=include_configs,
+                include_env=include_env,
+                max_config_bytes=max_config_bytes,
+            ):
                 files.append(full_path)
     return sorted(set(files))
 
